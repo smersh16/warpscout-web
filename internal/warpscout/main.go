@@ -184,6 +184,9 @@ func runScanCmd(ctx context.Context, opts options) error {
 	// Nothing to report: say so on stderr and fail, instead of leaving a report
 	// file whose only content is "No working endpoints found".
 	if !anyEndpoint(ph) {
+		if opts.jsonOut || opts.streamJSON {
+			_ = writeJSONResult(os.Stdout, ph, opts.streamJSON)
+		}
 		return fmt.Errorf("%s", noEndpointMsg(opts))
 	}
 
@@ -191,7 +194,7 @@ func runScanCmd(ctx context.Context, opts options) error {
 		if !opts.speed {
 			fmt.Fprintln(os.Stderr, errPal.dim("\n-best-by speed ranks by throughput, so the speedtest phase runs even without -speed"))
 		}
-		runWithUI(opts, cancel, false, "", "q to skip the rest", func(emit emitter) {
+		runWithUI(opts, cancel, ph.run, "", "q to skip the rest", &ph, func(emit emitter) {
 			measureSpeed(ctx, ph, time.Duration(opts.timeoutSec)*time.Second, emit)
 		})
 	}
@@ -203,7 +206,14 @@ func runScanCmd(ctx context.Context, opts options) error {
 	case opts.best:
 		outErr = printBest(os.Stdout, ph)
 	case opts.conf == confStdout:
+	case opts.jsonOut || opts.streamJSON:
+		outErr = writeJSONResult(os.Stdout, ph, opts.streamJSON)
 	default:
+		// The live screen clears itself onto the blank line under the account notice;
+		// plain progress lines need one of their own.
+		if usePlainOutput(opts) {
+			fmt.Fprintln(os.Stdout)
+		}
 		writeConsole(os.Stdout, ph, consoleRenderer(os.Stdout), opts.tunPingCheck)
 	}
 
@@ -218,7 +228,7 @@ func runScanCmd(ctx context.Context, opts options) error {
 	}
 
 	reportPath := opts.output
-	if reportPath == "" && (opts.best || opts.conf == confStdout) {
+	if reportPath == "" && (opts.best || opts.conf == confStdout || opts.jsonOut || opts.streamJSON) {
 		return outErr
 	}
 	if reportPath == "" {
@@ -235,7 +245,7 @@ func runScanCmd(ctx context.Context, opts options) error {
 // wantMeta is what only scan sets, and only scan prints the tables that repeat
 // the live feed endpoint for endpoint.
 func tablesFollow(opts options) bool {
-	return opts.wantMeta && !opts.best && opts.conf != confStdout
+	return opts.wantMeta && !opts.best && opts.conf != confStdout && !opts.jsonOut && !opts.streamJSON
 }
 
 func showsSpeed(opts options) bool {
@@ -251,7 +261,7 @@ func showsSpeed(opts options) bool {
 func measureSpeed(ctx context.Context, ph phaseResult, timeout time.Duration, emit emitter) {
 	picks := speedTargets(ph.results)
 	const label = "Speedtest phase: measuring picked endpoints one at a time"
-	emit(barBeginMsg{label: label, total: len(picks)})
+	emit(barBeginMsg{label: label, total: len(picks), kind: barSpeed})
 
 	prevGC := debug.SetGCPercent(speedGCPercent)
 	defer debug.SetGCPercent(prevGC)
@@ -268,6 +278,7 @@ func measureSpeed(ctx context.Context, ph phaseResult, timeout time.Duration, em
 		if ctx.Err() != nil {
 			break
 		}
+		emit(speedMsg{endpoint: p.endpoint, measuring: true})
 		speeds[p.endpoint] = endpointSpeed(ctx, tn, p.endpoint, timeout)
 		emit(speedMsg{endpoint: p.endpoint, mbps: speeds[p.endpoint]})
 		emit(probedMsg{})
@@ -381,7 +392,7 @@ func noEndpointMsg(opts options) string {
 		return masqueBlockedMsg
 	}
 	if opts.genI1 == "" {
-		if opts.proto == protoAWG {
+		if isAWGName(opts.proto) {
 			return "no working endpoints found - try -gen-i1 quic"
 		}
 		return "no working endpoints found - try -p awg -gen-i1 quic"
@@ -413,12 +424,17 @@ func writeConfFile(opts options, ph phaseResult) error {
 	fmt.Fprintln(os.Stderr, errPal.dim(fmt.Sprintf("\n%s config for %s written to %s", ph.run.name, best.endpoint, opts.conf)))
 	if outer != nil {
 		note := fmt.Sprintf("  it holds both tunnels of the chain (outer %s) - split it in two before use", outer.label)
-		if isMihomo(opts.confType) {
-			note = fmt.Sprintf("  it chains through %s itself (dialer-proxy)", outer.label)
+		if via, ok := chainFields[opts.confType]; ok {
+			note = fmt.Sprintf("  it chains through %s itself (%s)", outer.label, via)
 		}
 		fmt.Fprintln(os.Stderr, errPal.dim(note))
 	}
-	if ph.run.isMASQUE() && !isMihomo(opts.confType) {
+	if opts.confType == confTypeXray {
+		if note := xrayNote(ph.run); note != "" {
+			fmt.Fprintln(os.Stderr, errPal.dim("  "+note))
+		}
+	}
+	if ph.run.isMASQUE() && opts.confType == confTypeNative {
 		if _, port, err := net.SplitHostPort(best.endpoint); err == nil {
 			h2 := ""
 			if ph.run.isH2() {
@@ -451,10 +467,10 @@ func printBest(w io.Writer, ph phaseResult) error {
 	return nil
 }
 
-func runScanUI(ctx context.Context, cancel context.CancelFunc, opts options, run protoRun, ips []netip.Addr, timeout time.Duration, header, quitHint string) (phaseResult, error) {
+func runScanUI(ctx context.Context, cancel context.CancelFunc, opts options, run protoRun, ips []netip.Addr, timeout time.Duration, note, quitHint string) (phaseResult, error) {
 	var ph phaseResult
 	var scanErr error
-	if err := runWithUI(opts, cancel, opts.tunPingCheck, header, quitHint, func(emit emitter) {
+	if err := runWithUI(opts, cancel, run, note, quitHint, nil, func(emit emitter) {
 		ph, scanErr = runScan(ctx, opts, run, ips, timeout, emit)
 	}); err != nil {
 		return phaseResult{}, err
@@ -462,15 +478,23 @@ func runScanUI(ctx context.Context, cancel context.CancelFunc, opts options, run
 	return ph, scanErr
 }
 
-func runWithUI(opts options, cancel context.CancelFunc, ping bool, header, quitHint string, work func(emitter)) error {
+func runWithUI(opts options, cancel context.CancelFunc, run protoRun, note, quitHint string, seed *phaseResult, work func(emitter)) error {
+	if opts.streamJSON {
+		work(newJSONStreamEmitter(os.Stdout).emit)
+		return nil
+	}
 	if usePlainOutput(opts) {
 		work(plainEmit)
 		return nil
 	}
 
-	m := newScanModel(cancel, ping)
-	m.header = header
-	m.dropLists = tablesFollow(opts)
+	speed := (opts.speed || opts.bestBy == bestKeySpeed) && showsSpeed(opts)
+	m := newScanModel(cancel, run, opts.tunPingCheck, speed, note)
+	// a speedtest pass redraws the whole screen, so the scan's must not stay behind it
+	m.dropLists = tablesFollow(opts) || speed
+	if seed != nil {
+		m = m.seeded(*seed)
+	}
 	if quitHint != "" {
 		m.quitHint = quitHint
 	}
@@ -505,7 +529,7 @@ func runWithUI(opts options, cancel context.CancelFunc, ping bool, header, quitH
 }
 
 func usePlainOutput(opts options) bool {
-	return opts.plain || os.Getenv("NO_COLOR") != "" || !isTerminal(os.Stderr)
+	return opts.plain || opts.jsonOut || opts.streamJSON || os.Getenv("NO_COLOR") != "" || !isTerminal(os.Stderr)
 }
 
 func runScan(ctx context.Context, opts options, run protoRun, ips []netip.Addr, timeout time.Duration, emit emitter) (phaseResult, error) {
@@ -516,12 +540,15 @@ func runScan(ctx context.Context, opts options, run protoRun, ips []netip.Addr, 
 		emit(stepMsg{done: true, label: "Through", summary: outer.label})
 	}
 	ports := masqueEndpointPorts
+	portsSet := ""
 	if opts.port != 0 {
+		portsSet = "-port"
 		ports = []int{opts.port}
 		warpPorts = ports
 		emit(stepMsg{done: true, label: "Port", summary: fmt.Sprintf("%d (pinned, phase 1 skipped)", opts.port)})
 	}
 	if opts.sweepPorts == sweepAll {
+		portsSet = "-sweep-ports all"
 		warpPorts = allWarpPorts()
 		emit(stepMsg{done: true, label: "Ports", summary: fmt.Sprintf("sweeping all %d known ports (phase 1 skipped)", len(warpPorts))})
 	}
@@ -545,7 +572,8 @@ func runScan(ctx context.Context, opts options, run protoRun, ips []netip.Addr, 
 	results := make([]endpointResult, len(targets))
 	pings := opts.tunPingCount
 	label := fmt.Sprintf("Phase 2: verifying tunnels (proto=%s)", run.name)
-	emit(barBeginMsg{label: label, total: len(targets)})
+	emit(portsMsg{ports: ports, set: portsSet})
+	emit(barBeginMsg{label: label, total: len(targets), kind: barVerify})
 	work := func(tn tunnel, i int) {
 		defer emit(probedMsg{})
 		ip := targets[i].ip
@@ -572,7 +600,7 @@ func runScan(ctx context.Context, opts options, run protoRun, ips []netip.Addr, 
 			} else if hrtt, pok := outer.pingTo(ip, timeout); pok {
 				r.epPing = hrtt
 			}
-			found := foundMsg{endpoint: endpoint, epPing: r.epPing, tunPing: r.tunPing, loss: r.loss, measured: r.measured, tg: r.tg, tgDCs: r.tgDCs, tgOK: r.tgOK, tgSeen: r.tgSeen, torn: !r.durable}
+			found := foundMsg{torn: !r.durable, result: r}
 			if opts.wantMeta {
 				found.exit, found.colo = exitRegion(t), exitColo(t)
 			}
@@ -587,5 +615,5 @@ func runScan(ctx context.Context, opts options, run protoRun, ips []netip.Addr, 
 	emit(barEndMsg{label: label, summary: "done"})
 
 	emit(doneMsg{})
-	return phaseResult{run, results}, nil
+	return phaseResult{run: run, results: results, ports: ports, portsSet: portsSet}, nil
 }

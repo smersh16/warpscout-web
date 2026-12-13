@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/amnezia-vpn/amneziawg-go/v3/device"
 	"github.com/charmbracelet/lipgloss"
 )
 
@@ -66,6 +67,8 @@ type options struct {
 	full           bool
 	plain          bool
 	emoji          bool
+	jsonOut        bool
+	streamJSON     bool
 }
 
 type flagSpec struct {
@@ -91,10 +94,10 @@ var (
 
 	scanGroup = flagGroup{"Scan tuning", append([]flagSpec{
 		{"jt", "tunnel-jobs", "N", "phase 2 tunnel workers"},
-		{"P", "tun-ping", "", fmt.Sprintf("add the TUN PING/LOSS columns: RTT and packet loss measured inside the tunnel to %s, and flag endpoints DPI tears down mid-stream; off by default for speed", pingTarget)},
-		{"", "ping-target", "ADDR", fmt.Sprintf("IP address or hostname the TUN PING/LOSS columns measure to, resolved inside the tunnel (default %s); needs -tun-ping", pingTarget)},
+		{"P", "tun-ping", "", fmt.Sprintf("add the TUNNEL PING/LOSS columns: RTT and packet loss measured inside the tunnel to %s, and flag endpoints DPI tears down mid-stream; off by default for speed", pingTarget)},
+		{"", "ping-target", "ADDR", fmt.Sprintf("IP address or hostname the TUNNEL PING/LOSS columns measure to, resolved inside the tunnel (default %s); needs -tun-ping", pingTarget)},
 		{"", "tun-ping-count", "N", fmt.Sprintf("echoes per durability burst, %dms apart - a longer burst catches tunnels DPI kills late (default %d, implies -tun-ping)", pingInterval.Milliseconds(), durabilityPings)},
-		{"", "speed", "", "add the SPEED column: after the scan, download-test every endpoint the tables pick, one at a time (slow, and it does not change the ranking)"},
+		{"", "speed", "", "add the Mbps column: after the scan, download-test every endpoint the tables pick, one at a time (slow, and it does not change the ranking)"},
 		{"n", "sample", "N", "addresses to sample per subnet"},
 		{"f", "full", "", "scan all 256 addresses per subnet (overrides -sample)"},
 		{"", "port", "N", "probe only this port on every endpoint instead of picking the first reachable one (skips phase 1)"},
@@ -103,7 +106,7 @@ var (
 
 	nestGroup = flagGroup{"WARP-in-WARP", []flagSpec{
 		{"", "through", "ADDR", "scan from inside a tunnel to this endpoint (IP or ip:port, as -best prints): results then exit through that endpoint's region (-tunnel-jobs drops to 1)"},
-		{"", "inner-proto", "wg|awg", "protocol of the tunnels being scanned, which run inside the -through one where DPI cannot see them; -proto stays the outer tunnel, the one that crosses your network"},
+		{"", "inner-proto", "wg|awg|awg31", "protocol of the tunnels being scanned, which run inside the -through one where DPI cannot see them; -proto stays the outer tunnel, the one that crosses your network"},
 	}}
 
 	masqueGroup = flagGroup{"MASQUE", []flagSpec{
@@ -112,7 +115,7 @@ var (
 	}}
 
 	protoGroup = flagGroup{"Protocol", []flagSpec{
-		{"p", "proto", "wg|awg|masque|masque-h2", "tunnel protocol: wg (WireGuard), awg (AmneziaWG), masque (CONNECT-IP over QUIC) or masque-h2 (CONNECT-IP over TCP)"},
+		{"p", "proto", "wg|awg|awg31|masque|masque-h2", "tunnel protocol: wg (WireGuard), awg (AmneziaWG), awg31 (AmneziaWG with the 3.1 parameters), masque (CONNECT-IP over QUIC) or masque-h2 (CONNECT-IP over TCP)"},
 	}}
 
 	awgGroup = flagGroup{"AmneziaWG obfuscation parameters", []flagSpec{
@@ -125,11 +128,13 @@ var (
 		{"", "i1", "PKT", "custom init packet, or \"none\" to send none (default: built-in QUIC probe)"},
 	}}
 
+	awg31Group = flagGroup{"AmneziaWG 3.1 parameters (-proto awg31), RANGE is N or MIN-MAX", awg31Specs()}
+
 	outputGroup = flagGroup{"Output", []flagSpec{
 		{"o", "output", "FILE", "full per-endpoint report file (default warpscout-report-<timestamp>.txt)"},
 		{"", "no-report", "", "skip the report file entirely (overrides -o)"},
 		{"", "conf", "FILE", "write a ready-to-import config for the best endpoint (\"-\" prints it instead)"},
-		{"", "conf-type", "KIND", "format of -conf: native (wg/awg .conf, usque config.json), mihomo or mihomo-json"},
+		{"", "conf-type", "KIND", "format of -conf: native (wg/awg .conf, usque config.json), mihomo, mihomo-json, xray (awg: 3x-ui only) or sing-box (wg only)"},
 		{"", "table-off", "", "add \"Table = off\" to the generated config: bring the interface up without touching routes"},
 		{"", "mtu", "N", "set MTU in the generated config (default: leave the line out)"},
 		{"", "dns", "LIST", "DNS servers in the generated config: comma-separated (default: Cloudflare, following -6)"},
@@ -142,6 +147,8 @@ var (
 		{"", "best-by", "ping|speed", "what makes an endpoint best, both for -best/-conf and for the order of every table: lowest ping (default) or highest download speed (runs the -speed phase, so it takes much longer)"},
 		{"", "plain", "", "force plain line output (no live TUI)"},
 		{"", "emoji", "", "prefix the colo region with a country flag emoji (rendering depends on the terminal)"},
+		{"", "json", "", "print scan results as JSON on stdout"},
+		{"", "stream-json", "", "stream progress and results as newline-delimited JSON on stdout (for GUIs)"},
 	}}
 
 	registerGroup = flagGroup{"Registration", append([]flagSpec{
@@ -175,6 +182,7 @@ var (
 	findJunkI1Group = flagGroup{"AmneziaWG init packet", []flagSpec{
 		{"", "gen-i1", "PROTO", "generate the init packet per attempt: quic, dns, sip, stun or random"},
 		{"", "i1-sni", "HOST", "host to mimic in the generated I1 (default: a random well-known host)"},
+		{"", "i1", "PKT", "custom init packet, or \"none\" to send none (default: built-in iCloud probe)"},
 	}}
 
 	plainGroup = flagGroup{"Output", []flagSpec{
@@ -242,6 +250,25 @@ func addAWGFlags(fs *flag.FlagSet, o *options) {
 	addI1GenFlags(fs, o)
 }
 
+func awg31Specs() []flagSpec {
+	var specs []flagSpec
+	for _, p := range awg31Ranges {
+		specs = append(specs, flagSpec{"", p.flag, "RANGE", p.help})
+	}
+	return append(specs,
+		flagSpec{"", "disable-cookies", "", "never send cookie replies, a fingerprint under active probing"},
+		flagSpec{"", "random-trailers", "", "append random bytes to handshake packets and zeroes inside data packets, -random-trailers=false to turn off"},
+	)
+}
+
+func addAWG31Flags(fs *flag.FlagSet) {
+	for _, p := range awg31Ranges {
+		fs.StringVar(&p.value, p.flag, p.value, "")
+	}
+	fs.BoolVar(&awgDisableCookies, "disable-cookies", false, "")
+	fs.BoolVar(&awgRandomTrailers, "random-trailers", awgRandomTrailers, "")
+}
+
 func addI1GenFlags(fs *flag.FlagSet, o *options) {
 	fs.StringVar(&o.genI1, "gen-i1", "", "")
 	fs.StringVar(&o.i1Host, "i1-sni", "", "")
@@ -250,6 +277,7 @@ func addI1GenFlags(fs *flag.FlagSet, o *options) {
 func setupScanFlags(fs *flag.FlagSet, o *options) {
 	addNetFlags(fs, o)
 	addAWGFlags(fs, o)
+	addAWG31Flags(fs)
 	intFlag(fs, &o.tunnelParallel, defaultTunnelJobs, "jt", "tunnel-jobs")
 	intFlagValidate(fs, &o.perSubnet, 5, "n", "sample", validateSample)
 	fs.IntVar(&o.port, "port", 0, "")
@@ -280,6 +308,8 @@ func setupScanFlags(fs *flag.FlagSet, o *options) {
 	fs.BoolVar(&o.noDNS, "no-dns", false, "")
 	fs.BoolVar(&o.plain, "plain", false, "")
 	fs.BoolVar(&o.emoji, "emoji", false, "")
+	fs.BoolVar(&o.jsonOut, "json", false, "")
+	fs.BoolVar(&o.streamJSON, "stream-json", false, "")
 	o.wantMeta = true
 }
 
@@ -298,6 +328,7 @@ func setupRegisterFlags(fs *flag.FlagSet, o *options) {
 
 func setupFindJunkFlags(fs *flag.FlagSet, o *options) {
 	addNetFlags(fs, o)
+	fs.StringVar(&awgI1, "i1", awgI1, "")
 	addI1GenFlags(fs, o)
 	intFlag(fs, &o.tunnelParallel, defaultTunnelJobs, "jt", "tunnel-jobs")
 	intFlagValidate(fs, &o.perSubnet, findJunkSample, "n", "sample", validateSample)
@@ -327,6 +358,7 @@ func setupSocksFlags(fs *flag.FlagSet, o *options) {
 	intFlag(fs, &o.port, defaultSocksPort, "P", "port")
 	strFlag(fs, &o.proto, protoWG, "p", "proto")
 	addAWGFlags(fs, o)
+	addAWG31Flags(fs)
 	fs.StringVar(&masqueSNI, "masque-sni", masqueDefaultSNI, "")
 	fs.IntVar(&masqueAttempts, "masque-attempts", masqueDefaultAttempts, "")
 	fs.StringVar(&o.through, "through", "", "")
@@ -374,7 +406,7 @@ func applyCommonFlags(fs *flag.FlagSet, o *options) {
 		os.Exit(2)
 	}
 	if o.genJunk {
-		if o.proto != protoAWG {
+		if !isAWGName(o.proto) {
 			fmt.Fprintln(os.Stderr, "-gen-junk needs AmneziaWG: use -proto awg")
 			os.Exit(2)
 		}
@@ -382,6 +414,7 @@ func applyCommonFlags(fs *flag.FlagSet, o *options) {
 	}
 	applyGenI1(fs, o)
 	validateJunkParams()
+	validateAWG31(fs, *o)
 	validateMTU(*o)
 	validateConfType(*o)
 	validateSweepPorts(*o)
@@ -408,8 +441,8 @@ func validateThrough(fs *flag.FlagSet, o options) {
 		return
 	}
 	for _, f := range []struct{ name, value string }{{"-proto", o.proto}, {"-inner-proto", o.innerProto}} {
-		if f.value != protoWG && f.value != protoAWG {
-			fmt.Fprintf(os.Stderr, "-through nests two WireGuard tunnels: %s must be %s or %s, not %q\n", f.name, protoWG, protoAWG, f.value)
+		if f.value != protoWG && !isAWGName(f.value) {
+			fmt.Fprintf(os.Stderr, "-through nests two WireGuard tunnels: %s must be %s, %s or %s, not %q\n", f.name, protoWG, protoAWG, protoAWG31, f.value)
 			os.Exit(2)
 		}
 	}
@@ -490,7 +523,7 @@ func applyGenI1(fs *flag.FlagSet, o *options) {
 		}
 		return
 	}
-	if o.proto != protoAWG {
+	if !isAWGName(o.proto) {
 		fmt.Fprintln(os.Stderr, "-gen-i1 needs AmneziaWG: use -proto awg")
 		os.Exit(2)
 	}
@@ -542,6 +575,27 @@ func validateJunkParams() {
 	}
 }
 
+func validateAWG31(fs *flag.FlagSet, o options) {
+	uses := o.proto == protoAWG31 || o.innerProto == protoAWG31
+	explicit := explicitFlags(fs)
+	for _, s := range awg31Specs() {
+		if explicit[s.long] && !uses {
+			fmt.Fprintf(os.Stderr, "-%s is an AmneziaWG 3.1 parameter: use -proto %s\n", s.long, protoAWG31)
+			os.Exit(2)
+		}
+	}
+	for _, p := range awg31Ranges {
+		if p.value == "" {
+			continue
+		}
+		var r device.UintRange
+		if err := r.FromString(p.value); err != nil {
+			fmt.Fprintf(os.Stderr, "-%s %q must be N or MIN-MAX: %v\n", p.flag, p.value, err)
+			os.Exit(2)
+		}
+	}
+}
+
 func validateMTU(o options) {
 	if o.mtu == 0 {
 		return
@@ -557,6 +611,14 @@ func validateMTU(o options) {
 func rejectBestConfStdout(o options) {
 	if o.best && o.conf == confStdout {
 		fmt.Fprintln(os.Stderr, "-best and -conf - both write to stdout: use one or the other")
+		os.Exit(2)
+	}
+	if (o.jsonOut || o.streamJSON) && (o.best || o.conf == confStdout) {
+		fmt.Fprintln(os.Stderr, "-json/-stream-json writes to stdout: cannot combine with -best or -conf -")
+		os.Exit(2)
+	}
+	if o.jsonOut && o.streamJSON {
+		fmt.Fprintln(os.Stderr, "-json and -stream-json: use one or the other")
 		os.Exit(2)
 	}
 }
@@ -628,8 +690,36 @@ func validateConfType(o options) {
 		fmt.Fprintln(os.Stderr, "-conf-type needs -conf FILE")
 		os.Exit(2)
 	}
-	if o.tableOff && isMihomo(o.confType) {
+	if o.tableOff && o.confType != confTypeNative {
 		fmt.Fprintf(os.Stderr, "-table-off does not apply to -conf-type %s: the client owns the routes\n", o.confType)
+		os.Exit(2)
+	}
+	if o.confType == confTypeXray && o.through != "" && isAWGName(o.innerProto) {
+		fmt.Fprintf(os.Stderr, "-conf-type xray cannot chain an inner %s tunnel: 3x-ui runs it outside Xray, where nothing dials it through the outer one; use -inner-proto %s\n", o.innerProto, protoWG)
+		os.Exit(2)
+	}
+	if o.confType == confTypeSingBox {
+		validateSingBox(o)
+	}
+}
+
+func validateSingBox(o options) {
+	protos := []string{o.proto}
+	if o.through != "" {
+		protos = append(protos, o.innerProto)
+	}
+	for _, p := range protos {
+		if isAWGName(p) {
+			fmt.Fprintf(os.Stderr, "-conf-type sing-box has no %s: sing-box itself has no AmneziaWG, only its forks do\n", p)
+			os.Exit(2)
+		}
+		if p == protoMASQUE || p == protoMASQUEH2 {
+			fmt.Fprintf(os.Stderr, "-conf-type sing-box has no %s yet: it comes once sing-box's MASQUE client leaves alpha\n", p)
+			os.Exit(2)
+		}
+	}
+	if o.dns != "" {
+		fmt.Fprintln(os.Stderr, "-dns does not apply to -conf-type sing-box: resolvers go into its own dns section")
 		os.Exit(2)
 	}
 }

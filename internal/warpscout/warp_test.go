@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -52,6 +53,169 @@ func TestWriteConsolePalette(t *testing.T) {
 	writeConsole(&colored, ph, rColor, false)
 	if !strings.Contains(colored.String(), "\033") {
 		t.Error("colored console output should contain ANSI escapes")
+	}
+}
+
+func jsonFixture() phaseResult {
+	return phaseResult{
+		run: protoRun{kindAWG, protoAWG},
+		results: []endpointResult{
+			{
+				ip:       netip.MustParseAddr("8.47.69.86"),
+				exit:     metaResult{loc: "RU", colo: "FRA", coloCity: "Frankfurt-am-Main", coloISO: "DE"},
+				endpoint: "8.47.69.86:2408",
+				epPing:   42 * time.Millisecond,
+				tunPing:  55 * time.Millisecond,
+				loss:     0.1,
+				measured: true,
+				ok:       true,
+				durable:  true,
+			},
+			{
+				ip:       netip.MustParseAddr("8.47.69.87"),
+				exit:     metaResult{loc: "RU", colo: "DME", coloCity: "Moscow", coloISO: "RU"},
+				endpoint: "8.47.69.87:2408",
+				measured: true,
+				loss:     1,
+				ok:       true,
+			},
+			{ip: netip.MustParseAddr("8.47.69.88")},
+		},
+	}
+}
+
+func TestWriteJSONResult(t *testing.T) {
+	var buf bytes.Buffer
+	if err := writeJSONResult(&buf, jsonFixture(), false); err != nil {
+		t.Fatal(err)
+	}
+	var res jsonResult
+	if err := json.Unmarshal(buf.Bytes(), &res); err != nil {
+		t.Fatalf("invalid json: %v\n%s", err, buf.String())
+	}
+	if res.Schema != jsonSchemaURL || res.Version != jsonVersion || res.Proto != protoAWG {
+		t.Errorf("header = %q %d %q", res.Schema, res.Version, res.Proto)
+	}
+	if res.Total != 3 || res.WorkingCount != 1 || len(res.Working) != 1 || len(res.Torn) != 1 || len(res.Picks) != 1 {
+		t.Fatalf("counts: total %d, working %d/%d, torn %d, picks %d", res.Total, res.WorkingCount, len(res.Working), len(res.Torn), len(res.Picks))
+	}
+	if res.Best == nil || *res.Best != "8.47.69.86:2408" {
+		t.Errorf("best = %v", res.Best)
+	}
+	w := res.Working[0]
+	if *w.SeenAs != "RU" || *w.Node != "FRA" || *w.NodeCountry != "DE" || w.Port != 2408 || w.IP != "8.47.69.86" {
+		t.Errorf("working endpoint fields: %+v", w)
+	}
+	if *w.PingMS != 42 || *w.TunPingMS != 55 || *w.LossPct != 10 || w.SpeedMbps != nil || w.Torn {
+		t.Errorf("working endpoint numbers: ping %v tun %v loss %v speed %v torn %v", *w.PingMS, *w.TunPingMS, *w.LossPct, w.SpeedMbps, w.Torn)
+	}
+	if torn := res.Torn[0]; !torn.Torn || torn.PingMS != nil || *torn.LossPct != 100 {
+		t.Errorf("torn endpoint: %+v", torn)
+	}
+	if !strings.Contains(buf.String(), `"speed_mbps": null`) {
+		t.Error("unmeasured numbers must be null, not omitted")
+	}
+}
+
+func TestJSONMatchesSchema(t *testing.T) {
+	raw, err := os.ReadFile("schema/warpscout-v1.schema.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var schema struct {
+		Defs map[string]struct {
+			Required   []string       `json:"required"`
+			Properties map[string]any `json:"properties"`
+		} `json:"$defs"`
+	}
+	if err := json.Unmarshal(raw, &schema); err != nil {
+		t.Fatal(err)
+	}
+	ph := jsonFixture()
+	r := makeJSONResult(ph)
+	for def, v := range map[string]any{
+		"result":        r,
+		"endpoint":      r.Working[0],
+		"progressEvent": jsonProgressEvent{},
+		"endpointEvent": jsonEndpointEvent{},
+		"doneEvent":     jsonDoneEvent{},
+		"errorEvent":    jsonErrorEvent{},
+	} {
+		b, _ := json.Marshal(v)
+		var keys map[string]any
+		json.Unmarshal(b, &keys)
+		d := schema.Defs[def]
+		if len(keys) != len(d.Required) || len(keys) != len(d.Properties) {
+			t.Errorf("%s: emits %d keys, schema requires %d and defines %d", def, len(keys), len(d.Required), len(d.Properties))
+		}
+		for _, k := range d.Required {
+			if _, ok := keys[k]; !ok {
+				t.Errorf("%s: schema requires %q, Go does not emit it", def, k)
+			}
+		}
+	}
+}
+
+func TestJSONStreamEmitterConcurrency(t *testing.T) {
+	var buf bytes.Buffer
+	emitter := newJSONStreamEmitter(&buf)
+	emitter.emit(barBeginMsg{label: "Phase 2", total: 100})
+
+	const workers, perWorker = 10, 20
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for w := range workers {
+		go func() {
+			defer wg.Done()
+			for i := range perWorker {
+				emitter.emit(probedMsg{})
+				emitter.emit(foundMsg{result: endpointResult{endpoint: fmt.Sprintf("1.2.%d.%d:2408", w, i), ok: true, durable: true}})
+			}
+		}()
+	}
+	wg.Wait()
+
+	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
+	if want := 1 + workers*perWorker*2; len(lines) != want {
+		t.Fatalf("got %d lines, want %d", len(lines), want)
+	}
+	for i, line := range lines {
+		var ev map[string]any
+		if err := json.Unmarshal([]byte(line), &ev); err != nil || ev["event"] == nil {
+			t.Fatalf("line %d is not an event: %q", i, line)
+		}
+	}
+}
+
+func TestJSONStreamEmitterEvents(t *testing.T) {
+	var buf bytes.Buffer
+	emitter := newJSONStreamEmitter(&buf)
+	emitter.emit(stepMsg{fail: true, summary: "no reachable WARP port"})
+	emitter.emit(barBeginMsg{label: "Phase 1: probing reachable WARP ports", total: 12})
+	emitter.emit(barBeginMsg{label: "Phase 2: verifying tunnels (proto=awg)", total: 3})
+	emitter.emit(barBeginMsg{label: "Speedtest phase: measuring picked endpoints one at a time", total: 3})
+	emitter.emit(probedMsg{})
+	emitter.emit(foundMsg{result: jsonFixture().results[0]})
+
+	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
+	want := []string{
+		`{"event":"error","error":"no reachable WARP port"}`,
+		`{"event":"progress","phase":"ports","done":0,"total":12}`,
+		`{"event":"progress","phase":"tunnels","done":0,"total":3}`,
+		`{"event":"progress","phase":"speed","done":0,"total":3}`,
+		`{"event":"progress","phase":"speed","done":1,"total":3}`,
+	}
+	if len(lines) != len(want)+1 {
+		t.Fatalf("got %d lines, want %d:\n%s", len(lines), len(want)+1, buf.String())
+	}
+	for i, w := range want {
+		if lines[i] != w {
+			t.Errorf("line %d = %s, want %s", i, lines[i], w)
+		}
+	}
+	var ep jsonEndpointEvent
+	if err := json.Unmarshal([]byte(lines[len(want)]), &ep); err != nil || ep.Event != "endpoint" || *ep.Endpoint.Node != "FRA" {
+		t.Errorf("endpoint event: %s", lines[len(want)])
 	}
 }
 
@@ -112,6 +276,9 @@ func TestLessByLossRTT(t *testing.T) {
 		{"equal loss falls back to ping", mk("a", 20, 0.1, true), mk("b", 90, 0.1, true), true},
 		{"unmeasured ranks by host ping", endpointResult{endpoint: "a", epPing: 20 * time.Millisecond}, endpointResult{endpoint: "b", epPing: 90 * time.Millisecond}, true},
 		{"tie broken by endpoint", mk("a", 20, 0, true), mk("b", 20, 0, true), true},
+		{"same shown tunnel ping falls back to host ping",
+			endpointResult{endpoint: "b", tunPing: 1700 * time.Microsecond, epPing: 800 * time.Microsecond, measured: true},
+			endpointResult{endpoint: "a", tunPing: 1200 * time.Microsecond, epPing: 4 * time.Millisecond, measured: true}, true},
 	}
 	for _, c := range cases {
 		if got := lessByLossRTT(c.a, c.b); got != c.want {
@@ -219,7 +386,7 @@ func TestBestByPing(t *testing.T) {
 }
 
 func TestBaseUAPI(t *testing.T) {
-	wg, err := baseUAPI(false)
+	wg, err := baseUAPI(protoRun{kindWG, protoWG})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -230,7 +397,7 @@ func TestBaseUAPI(t *testing.T) {
 		t.Error("plain WireGuard config must not contain junk params")
 	}
 
-	awg, err := baseUAPI(true)
+	awg, err := baseUAPI(protoRun{kindAWG, protoAWG})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -501,6 +668,137 @@ func TestRenderMihomoJSONChained(t *testing.T) {
 	}
 }
 
+func renderJSONProxies(t *testing.T, o options, endpoint string, run protoRun) []map[string]any {
+	t.Helper()
+	conf, err := renderConfFor(o, endpoint, run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var proxies []map[string]any
+	if err := json.Unmarshal(conf, &proxies); err != nil {
+		t.Fatalf("%v:\n%s", err, conf)
+	}
+	return proxies
+}
+
+func field(m map[string]any, path ...string) any {
+	var v any = m
+	for _, k := range path {
+		v = v.(map[string]any)[k]
+	}
+	return v
+}
+
+func TestRenderXrayWG(t *testing.T) {
+	p := renderJSONProxies(t, options{confType: confTypeXray}, "188.114.98.5:2408", protoRun{kindWG, protoWG})[0]
+	if p["protocol"] != "wireguard" || p["tag"] != "WG WARP" {
+		t.Errorf("outbound head wrong: %v", p)
+	}
+	s := p["settings"].(map[string]any)
+	if s["secretKey"] != warpPrivateKey || s["mtu"] != float64(tunnelMTU) {
+		t.Errorf("settings wrong: %v", s)
+	}
+	if fmt.Sprint(s["address"]) != "["+warpAddress+"/32]" || fmt.Sprint(s["remoteDNS"]) != "[1.1.1.1 1.0.0.1]" {
+		t.Errorf("address or remoteDNS wrong: %v", s)
+	}
+	peer := s["peers"].([]any)[0].(map[string]any)
+	if peer["endpoint"] != "188.114.98.5:2408" || peer["publicKey"] != warpPublicKey || peer["keepAlive"] != float64(keepalive) {
+		t.Errorf("peer wrong: %v", peer)
+	}
+}
+
+// 3x-ui's form defaults would break WARP, so every one of these must be explicit.
+func TestRenderXrayAWG(t *testing.T) {
+	s := renderJSONProxies(t, options{confType: confTypeXray}, "188.114.98.5:2408", protoRun{kindAWG, protoAWG})[0]["settings"].(map[string]any)
+	for k, want := range map[string]any{
+		"s1": float64(0), "s2": float64(0), "s3": float64(0), "s4": float64(0),
+		"h1": "1", "h2": "2", "h3": "3", "h4": "4",
+		"jc": float64(awgJc), "disableCookies": false, "randomTrailers": false,
+	} {
+		if s[k] != want {
+			t.Errorf("%s = %#v, want %#v", k, s[k], want)
+		}
+	}
+	if _, ok := s["contentPaddingAddition"]; ok {
+		t.Error("plain awg must not carry 3.1 fields")
+	}
+
+	s = renderJSONProxies(t, options{confType: confTypeXray}, "188.114.98.5:2408", protoRun{kindAWG31, protoAWG31})[0]["settings"].(map[string]any)
+	if s["contentPaddingAddition"] != awg31DefaultPadding || s["randomTrailers"] != awgRandomTrailers {
+		t.Errorf("awg31 fields wrong: %v", s)
+	}
+}
+
+func TestRenderXrayMasque(t *testing.T) {
+	saved := masqueAcct
+	defer func() { masqueAcct = saved }()
+	masqueAcct = &masqueAccount{PrivateKey: "cHJpdg==", PeerPublicKey: "-----BEGIN PUBLIC KEY-----\nAAAA\n-----END PUBLIC KEY-----\n", IPv4: "172.16.0.2", IPv6: "2606:4700:110:1::2"}
+
+	for _, tc := range []struct {
+		run  protoRun
+		alpn string
+	}{{protoRun{kindMASQUE, protoMASQUE}, "[h3]"}, {protoRun{kindMASQUEH2, protoMASQUEH2}, "[h2]"}} {
+		p := renderJSONProxies(t, options{confType: confTypeXray}, "162.159.198.2:443", tc.run)[0]
+		if p["protocol"] != "masque" || field(p, "settings", "address") != "162.159.198.2" || field(p, "settings", "port") != float64(443) {
+			t.Errorf("%s: outbound wrong: %v", tc.run.name, p)
+		}
+		if field(p, "streamSettings", "method") != "masque" || field(p, "streamSettings", "tlsSettings", "serverName") != masqueSNI {
+			t.Errorf("%s: stream wrong: %v", tc.run.name, p["streamSettings"])
+		}
+		if got := fmt.Sprint(field(p, "streamSettings", "tlsSettings", "alpn")); got != tc.alpn {
+			t.Errorf("%s: alpn = %s, want %s", tc.run.name, got, tc.alpn)
+		}
+		warp := field(p, "streamSettings", "masqueSettings", "warp").(map[string]any)
+		if warp["privateKey"] != masqueAcct.PrivateKey || warp["publicKey"] != masqueAcct.PeerPublicKey || fmt.Sprint(warp["address"]) != "[172.16.0.2]" {
+			t.Errorf("%s: warp wrong: %v", tc.run.name, warp)
+		}
+	}
+
+	p := renderJSONProxies(t, options{confType: confTypeXray, ipv6: true}, "[2606:4700:102::2]:443", protoRun{kindMASQUE, protoMASQUE})[0]
+	if field(p, "settings", "address") != "2606:4700:102::2" || fmt.Sprint(field(p, "streamSettings", "masqueSettings", "warp", "address")) != "[2606:4700:110:1::2]" {
+		t.Errorf("-6 masque wrong: %v", p)
+	}
+}
+
+func TestRenderXrayChained(t *testing.T) {
+	outerAcct = &account{PrivateKey: "outerPriv=", PeerPublicKey: "outerPub=", IPv4: "172.16.0.9"}
+	outer = &nest{run: protoRun{kindAWG, protoAWG}, endpoint: "188.114.97.177:2408", label: "188.114.97.177:2408 (awg)"}
+	defer func() { outer, outerAcct = nil, nil }()
+
+	proxies := renderJSONProxies(t, options{confType: confTypeXray}, "8.47.69.130:2408", protoRun{kindWG, protoWG})
+	if len(proxies) != 2 {
+		t.Fatalf("got %d outbounds, want 2", len(proxies))
+	}
+	if proxies[0]["protocol"] != "amneziawg" || field(proxies[0], "settings", "secretKey") != "outerPriv=" {
+		t.Errorf("outer wrong: %v", proxies[0])
+	}
+	if field(proxies[1], "streamSettings", "sockopt", "dialerProxy") != "AWG WARP OUTER" {
+		t.Errorf("the inner outbound must dial through the outer one: %v", proxies[1])
+	}
+	if field(proxies[1], "settings", "mtu") != float64(tunnelMTU-nestedOverhead) {
+		t.Errorf("inner mtu wrong: %v", proxies[1]["settings"])
+	}
+}
+
+func TestRenderSingBox(t *testing.T) {
+	p := renderJSONProxies(t, options{confType: confTypeSingBox, ipv6: true}, "[2606:4700:d0::1]:2408", protoRun{kindWG, protoWG})[0]
+	if p["type"] != "wireguard" || p["private_key"] != warpPrivateKey || fmt.Sprint(p["address"]) != "["+warpAddressV6+"/128]" {
+		t.Errorf("endpoint wrong: %v", p)
+	}
+	peer := p["peers"].([]any)[0].(map[string]any)
+	if peer["address"] != "2606:4700:d0::1" || peer["port"] != float64(2408) || fmt.Sprint(peer["allowed_ips"]) != "[::/0]" {
+		t.Errorf("peer wrong: %v", peer)
+	}
+
+	outerAcct = &account{PrivateKey: "outerPriv=", PeerPublicKey: "outerPub=", IPv4: "172.16.0.9"}
+	outer = &nest{run: protoRun{kindWG, protoWG}, endpoint: "188.114.97.177:2408", label: "188.114.97.177:2408 (wg)"}
+	defer func() { outer, outerAcct = nil, nil }()
+	proxies := renderJSONProxies(t, options{confType: confTypeSingBox}, "8.47.69.130:2408", protoRun{kindWG, protoWG})
+	if len(proxies) != 2 || proxies[1]["detour"] != "WG WARP OUTER" {
+		t.Errorf("the inner endpoint must detour through the outer one: %v", proxies)
+	}
+}
+
 // The proxy name has to name the protocol and nothing else: several configs land
 // in one mihomo file, and an address in the name goes stale on the next scan.
 func TestMihomoName(t *testing.T) {
@@ -513,8 +811,8 @@ func TestMihomoName(t *testing.T) {
 		{protoRun{kindMASQUE, protoMASQUE}, "MASQUE H3 WARP"},
 		{protoRun{kindMASQUEH2, protoMASQUEH2}, "MASQUE H2 WARP"},
 	} {
-		if got := mihomoName(tc.run); got != tc.want {
-			t.Errorf("mihomoName(%s) = %q, want %q", tc.run.name, got, tc.want)
+		if got := proxyName(tc.run); got != tc.want {
+			t.Errorf("proxyName(%s) = %q, want %q", tc.run.name, got, tc.want)
 		}
 	}
 }
@@ -560,7 +858,7 @@ func TestBaseUAPINoInitPacket(t *testing.T) {
 	defer func() { awgI1 = orig }()
 
 	awgI1 = ""
-	awg, err := baseUAPI(true)
+	awg, err := baseUAPI(protoRun{kindAWG, protoAWG})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -574,7 +872,7 @@ func TestBaseUAPIOverridesJunkParams(t *testing.T) {
 	defer func() { awgJc = orig }()
 
 	awgJc = 99
-	awg, err := baseUAPI(true)
+	awg, err := baseUAPI(protoRun{kindAWG, protoAWG})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1269,7 +1567,7 @@ func TestReportSpeedColumn(t *testing.T) {
 
 	var withSpeed bytes.Buffer
 	writeRows(&withSpeed, []endpointResult{r}, false, true)
-	for _, want := range []string{"SPEED", "42.5 Mbps"} {
+	for _, want := range []string{"Mbps", " 42 "} {
 		if !strings.Contains(withSpeed.String(), want) {
 			t.Errorf("-speed report is missing %q:\n%s", want, withSpeed.String())
 		}
@@ -1277,7 +1575,7 @@ func TestReportSpeedColumn(t *testing.T) {
 
 	var noSpeed bytes.Buffer
 	writeRows(&noSpeed, []endpointResult{r}, false, false)
-	if strings.Contains(noSpeed.String(), "SPEED") || strings.Contains(noSpeed.String(), "42.5") {
+	if strings.Contains(noSpeed.String(), "Mbps") || strings.Contains(noSpeed.String(), " 42 ") {
 		t.Errorf("report without -speed leaks the column:\n%s", noSpeed.String())
 	}
 }
@@ -1305,7 +1603,7 @@ func TestPicksTablePerNode(t *testing.T) {
 	var buf bytes.Buffer
 	r := lipgloss.NewRenderer(&buf)
 	r.SetColorProfile(termenv.Ascii)
-	writePicksTable(&buf, newConStyles(r), working, nil, false)
+	writePicksTable(&buf, newConStyles(r), working, false)
 
 	out := buf.String()
 	for _, want := range []string{"8.47.69.10:2408", "8.47.69.11:2408"} {
@@ -1355,30 +1653,6 @@ func TestAccountToRotate(t *testing.T) {
 		t.Errorf("a valid account file failed: %v", err)
 	case a.ID != want.ID:
 		t.Errorf("loaded account %+v, want id %q", a, want.ID)
-	}
-}
-
-func TestPicksTableEmptySubnetSortsLast(t *testing.T) {
-	defer func(saved []netip.Prefix) { pools = saved }(pools)
-	pools, _ = parseTargets("192.0.2.1/32,192.0.2.2/32")
-
-	lossy := endpointResult{
-		ip:       netip.MustParseAddr("192.0.2.2"),
-		endpoint: "192.0.2.2:2408",
-		tunPing:  10 * time.Millisecond,
-		loss:     10,
-		ok:       true,
-		durable:  true,
-	}
-
-	var buf bytes.Buffer
-	r := lipgloss.NewRenderer(&buf)
-	r.SetColorProfile(termenv.Ascii)
-	writePicksTable(&buf, newConStyles(r), []endpointResult{lossy}, nil, true)
-
-	out := buf.String()
-	if strings.Index(out, "no working endpoints") < strings.Index(out, lossy.endpoint) {
-		t.Errorf("an empty subnet sorted above an endpoint with measured loss:\n%s", out)
 	}
 }
 
@@ -1449,7 +1723,7 @@ func TestPrintBest(t *testing.T) {
 	ep := endpointResult{endpoint: "1.2.3.4:2408", ok: true, durable: true}
 
 	var buf bytes.Buffer
-	if err := printBest(&buf, phaseResult{run, []endpointResult{ep}}); err != nil {
+	if err := printBest(&buf, phaseResult{run: run, results: []endpointResult{ep}}); err != nil {
 		t.Fatalf("printBest: %v", err)
 	}
 	if got := strings.TrimSpace(buf.String()); got != ep.endpoint {
@@ -1457,7 +1731,7 @@ func TestPrintBest(t *testing.T) {
 	}
 
 	buf.Reset()
-	torn := phaseResult{run, []endpointResult{{endpoint: ep.endpoint, ok: true}}}
+	torn := phaseResult{run: run, results: []endpointResult{{endpoint: ep.endpoint, ok: true}}}
 	switch err := printBest(&buf, torn); {
 	case err == nil:
 		t.Error("-best with nothing but torn-down endpoints reported success")
@@ -1472,7 +1746,7 @@ func TestPrintBest(t *testing.T) {
 func TestWriteConfFile(t *testing.T) {
 	run := protoRun{kindWG, protoWG}
 	ep := endpointResult{endpoint: "1.2.3.4:2408", ok: true, durable: true}
-	working := phaseResult{run, []endpointResult{ep}}
+	working := phaseResult{run: run, results: []endpointResult{ep}}
 
 	dir := t.TempDir()
 	conf := filepath.Join(dir, "wg.conf")
@@ -1488,7 +1762,7 @@ func TestWriteConfFile(t *testing.T) {
 		t.Error("unwritable -conf path reported success")
 	}
 
-	torn := phaseResult{run, []endpointResult{{endpoint: ep.endpoint, ok: true}}}
+	torn := phaseResult{run: run, results: []endpointResult{{endpoint: ep.endpoint, ok: true}}}
 	tornConf := filepath.Join(dir, "torn.conf")
 	switch err := writeConfFile(options{conf: tornConf}, torn); {
 	case err == nil:
@@ -1514,7 +1788,7 @@ func TestReportPingColumns(t *testing.T) {
 
 	var withPing bytes.Buffer
 	writeRows(&withPing, []endpointResult{r}, true, false)
-	for _, want := range []string{"ENDPOINT PING", "TUN PING", "LOSS", "30ms", "90ms", "10%"} {
+	for _, want := range []string{"ENDPOINT PING", "TUNNEL PING", "LOSS", "30ms", "90ms", "10%"} {
 		if !strings.Contains(withPing.String(), want) {
 			t.Errorf("-tun-ping report is missing %q:\n%s", want, withPing.String())
 		}
@@ -1522,7 +1796,7 @@ func TestReportPingColumns(t *testing.T) {
 
 	var noPing bytes.Buffer
 	writeRows(&noPing, []endpointResult{r}, false, false)
-	for _, unwanted := range []string{"TUN PING", "LOSS", "90ms", "10%"} {
+	for _, unwanted := range []string{"TUNNEL PING", "LOSS", "90ms", "10%"} {
 		if strings.Contains(noPing.String(), unwanted) {
 			t.Errorf("report without -tun-ping leaks %q:\n%s", unwanted, noPing.String())
 		}
@@ -1565,10 +1839,13 @@ func TestSocksHandshake(t *testing.T) {
 		"[2606:4700::1]:8": socksRequest(socksIPv6, netip.MustParseAddr("2606:4700::1").AsSlice(), 8),
 	}
 	for want, pipe := range cases {
-		got, err := socksHandshake(pipe)
+		cmd, got, err := socksHandshake(pipe)
 		if err != nil {
 			t.Errorf("socksHandshake(%s) failed: %v", want, err)
 			continue
+		}
+		if cmd != socksConnect {
+			t.Errorf("socksHandshake command = %d, want %d", cmd, socksConnect)
 		}
 		if got != want {
 			t.Errorf("socksHandshake = %q, want %q", got, want)
@@ -1581,18 +1858,74 @@ func TestSocksHandshake(t *testing.T) {
 
 func TestSocksHandshakeRejects(t *testing.T) {
 	truncated := &socksPipe{Reader: bytes.NewReader([]byte{5, 1, 0, 5, 1, 0, socksIPv4, 1, 2})}
-	if _, err := socksHandshake(truncated); err == nil {
+	if _, _, err := socksHandshake(truncated); err == nil {
 		t.Error("a truncated request must fail")
 	}
 
-	// UDP ASSOCIATE, the one command a client may try that this server does not serve.
-	udp := &socksPipe{Reader: bytes.NewReader([]byte{5, 1, 0, 5, 3, 0, socksIPv4, 1, 2, 3, 4, 0, 80})}
-	if _, err := socksHandshake(udp); err == nil {
-		t.Error("a non-CONNECT command must fail")
+	// BIND, the one command a client may try that this server does not serve.
+	bind := &socksPipe{Reader: bytes.NewReader([]byte{5, 1, 0, 5, 2, 0, socksIPv4, 1, 2, 3, 4, 0, 80})}
+	if _, _, err := socksHandshake(bind); err == nil {
+		t.Error("a command that is neither CONNECT nor UDP ASSOCIATE must fail")
 	}
-	reply := udp.out.Bytes()
+	reply := bind.out.Bytes()
 	if len(reply) != 12 || reply[3] != socksBadCmd {
-		t.Errorf("non-CONNECT reply = %v, want a %d at byte 3", reply, socksBadCmd)
+		t.Errorf("BIND reply = %v, want a %d at byte 3", reply, socksBadCmd)
+	}
+}
+
+func TestSocksUDPAssociateAccepted(t *testing.T) {
+	pipe := &socksPipe{Reader: bytes.NewReader([]byte{5, 1, 0, 5, socksUDPAssoc, 0, socksIPv4, 0, 0, 0, 0, 0, 0})}
+	cmd, _, err := socksHandshake(pipe)
+	if err != nil {
+		t.Fatalf("UDP ASSOCIATE must be accepted: %v", err)
+	}
+	if cmd != socksUDPAssoc {
+		t.Errorf("socksHandshake command = %d, want %d", cmd, socksUDPAssoc)
+	}
+}
+
+func TestSocksReplyCarriesBoundAddr(t *testing.T) {
+	var buf bytes.Buffer
+	if err := socksReply(&buf, socksOK, netip.MustParseAddrPort("127.0.0.1:9099")); err != nil {
+		t.Fatal(err)
+	}
+	want := []byte{socksVersion, socksOK, 0, socksIPv4, 127, 0, 0, 1, 0x23, 0x8b}
+	if !bytes.Equal(buf.Bytes(), want) {
+		t.Errorf("socksReply = %v, want %v", buf.Bytes(), want)
+	}
+
+	// A CONNECT reply keeps the placeholder: its client never reads the address.
+	buf.Reset()
+	if err := socksReply(&buf, socksOK, netip.AddrPort{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := buf.Bytes(); len(got) != 10 || got[3] != socksIPv4 || got[4] != 0 {
+		t.Errorf("CONNECT reply = %v, want an all-zero IPv4 address", got)
+	}
+}
+
+func TestParseUDPRequest(t *testing.T) {
+	dg := append([]byte{0, 0, 0, socksDomain, 11}, "example.com"...)
+	dg = append(dg, 0, 53, 'q', 'u', 'e', 'r', 'y')
+	hdr, dst, payload, err := parseUDPRequest(dg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dst != "example.com:53" {
+		t.Errorf("dst = %q, want example.com:53", dst)
+	}
+	if string(payload) != "query" {
+		t.Errorf("payload = %q, want query", payload)
+	}
+	if !bytes.Equal(hdr, dg[:len(dg)-len(payload)]) {
+		t.Errorf("hdr = %v, want the whole datagram before the payload", hdr)
+	}
+
+	if _, _, _, err := parseUDPRequest([]byte{0, 0, 1, socksIPv4, 1, 2, 3, 4, 0, 53}); err == nil {
+		t.Error("a fragment must be refused")
+	}
+	if _, _, _, err := parseUDPRequest([]byte{0, 0, 0, socksIPv4, 1, 2}); err == nil {
+		t.Error("a truncated datagram must fail")
 	}
 }
 
@@ -1706,5 +2039,76 @@ func TestReadVersionCache(t *testing.T) {
 	}
 	if _, ok := readVersionCache(filepath.Join(t.TempDir(), "absent"), time.Hour); ok {
 		t.Error("a missing cache must miss")
+	}
+}
+
+func TestAWG31Params(t *testing.T) {
+	orig := awg31Ranges[0].value
+	origTrailers := awgRandomTrailers
+	defer func() { awg31Ranges[0].value, awgDisableCookies, awgRandomTrailers = orig, false, origTrailers }()
+	awg31Ranges[0].value, awgDisableCookies, awgRandomTrailers = "16-64", true, true
+
+	awg, err := baseUAPI(protoRun{kindAWG, protoAWG})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(awg, "content_padding_addition") || strings.Contains(awg, "disable_cookies") {
+		t.Errorf("awg must not carry 3.1 params: %q", awg)
+	}
+	awg31, err := baseUAPI(protoRun{kindAWG31, protoAWG31})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"jc=", "content_padding_addition=16-64", "disable_cookies=true", "random_trailers=true"} {
+		if !strings.Contains(awg31, want) {
+			t.Errorf("awg31 UAPI missing %q: %q", want, awg31)
+		}
+	}
+	yaml, err := renderMihomoConf(options{confType: confTypeMihomo}, "188.114.98.5:2408", protoRun{kindAWG31, protoAWG31})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"version: 3", "content-padding-addition: 16-64", "disable-cookies: true", "random-trailers: true"} {
+		if !strings.Contains(string(yaml), want) {
+			t.Errorf("awg31 mihomo config missing %q:\n%s", want, yaml)
+		}
+	}
+	conf := renderConf(options{}, "188.114.98.5:2408", protoRun{kindAWG31, protoAWG31})
+	for _, want := range []string{"Jc = ", "ContentPaddingAddition = 16-64", "DisableCookies = on", "RandomTrailers = on"} {
+		if !strings.Contains(conf, want) {
+			t.Errorf("awg31 conf missing %q:\n%s", want, conf)
+		}
+	}
+}
+
+func TestTruncList(t *testing.T) {
+	items := []string{"500", "1701", "2408", "4500"}
+	for _, c := range []struct {
+		w    int
+		want string
+	}{{30, "500 1701 2408 4500"}, {18, "500 1701 2408 4500"}, {14, "500 1701 +2"}, {3, "+4"}} {
+		if got := truncList(items, c.w); got != c.want {
+			t.Errorf("truncList(w=%d) = %q, want %q", c.w, got, c.want)
+		}
+	}
+}
+
+func TestStatsPorts(t *testing.T) {
+	st := newConStyles(lipgloss.NewRenderer(io.Discard))
+	run := protoRun{kindAWG, protoAWG}
+	working := []endpointResult{{endpoint: "1.2.3.4:854", exit: metaResult{colo: "FRA"}, ok: true, durable: true}}
+	out := stats(st, phaseResult{run: run, results: working, ports: []int{903, 854}}, working, 30)
+	if !strings.Contains(out, "primary blocked") || !strings.Contains(out, "854 903") {
+		t.Errorf("alternate-only ports not flagged:\n%s", out)
+	}
+	out = stats(st, phaseResult{run: run, results: working, ports: []int{4500}, portsSet: "-port"}, working, 30)
+	if strings.Contains(out, "primary blocked") || !strings.Contains(out, "set by -port") {
+		t.Errorf("-port not shown as pinned:\n%s", out)
+	}
+	masque := protoRun{kindMASQUE, protoMASQUE}
+	working[0].endpoint = "162.159.198.1:443"
+	out = stats(st, phaseResult{run: masque, results: working, ports: masqueEndpointPorts}, working, 30)
+	if !strings.Contains(out, "443") || strings.Contains(out, "8443") {
+		t.Errorf("masque should list only the ports that carried data:\n%s", out)
 	}
 }

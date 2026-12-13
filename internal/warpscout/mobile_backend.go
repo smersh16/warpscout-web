@@ -793,16 +793,17 @@ func (e *mobileEmitter) Emit(message tea.Msg) {
 		e.completed++
 		event.Completed = e.completed
 	case foundMsg:
+		r := value.result
 		endpoint := core.EndpointResult{
-			Endpoint:       value.endpoint,
+			Endpoint:       r.endpoint,
 			Region:         value.exit,
 			Node:           value.colo,
-			EndpointPingMS: durationMilliseconds(value.epPing),
-			TunnelPingMS:   durationMilliseconds(value.tunPing),
-			LossPercent:    float64(value.loss) * 100,
+			EndpointPingMS: durationMilliseconds(r.epPing),
+			TunnelPingMS:   durationMilliseconds(r.tunPing),
+			LossPercent:    float64(r.loss) * 100,
 			Working:        true,
 			Durable:        !value.torn,
-			Telegram:       telegramStatus(value.tgSeen, value.tgOK, value.tgDCs, value.tg),
+			Telegram:       telegramStatus(r.tgSeen, r.tgOK, r.tgDCs, r.tg),
 		}
 		event.Type = "endpoint"
 		event.Endpoint = &endpoint
