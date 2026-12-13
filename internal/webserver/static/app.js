@@ -43,6 +43,8 @@ const I18N = {
   }
 };
 Object.assign(I18N.ru, {
+  c_europe:'Европа', c_north:'Север и Балтика', c_na:'Северная Америка', c_asia:'Азия', c_ru:'Россия', c_us:'США', c_cnhk:'Китай и Гонконг', c_nearby:'Соседи РФ',
+  n_europe:'Европа', n_north:'Север и Балтика', n_ru:'Россия', n_us:'США (запад)', chips_hint:'Быстрый выбор: нажмите ещё раз, чтобы убрать группу.',
   expert_off_note:'Экспертный режим выключен: используются значения по умолчанию. Включите, чтобы изменить таймауты, диапазоны, фильтры и параметры протоколов.',
   reset_defaults:'Сбросить к умолчаниям', changed_n:'Изменено полей', nothing_changed:'Все значения по умолчанию',
   g_net:'Сеть и скорость', g_what:'Что сканировать', g_rank:'Проверка и выбор лучшего', g_cfg:'Параметры конфига', g_nest:'WARP-in-WARP',
@@ -68,6 +70,8 @@ Object.assign(I18N.ru, {
   tp_standard:'0 — без пингов в туннеле (быстро).', tp_durable:'Пресет Durable всегда делает 10 пингов, поле игнорируется.', tp_full:'Пресет Full делает 10 пингов; число больше 0 заменит это значение.'
 });
 Object.assign(I18N.en, {
+  c_europe:'Europe', c_north:'Nordics and Baltics', c_na:'North America', c_asia:'Asia', c_ru:'Russia', c_us:'USA', c_cnhk:'China and Hong Kong', c_nearby:'Russia neighbours',
+  n_europe:'Europe', n_north:'Nordics and Baltics', n_ru:'Russia', n_us:'USA (west)', chips_hint:'Quick pick: click again to remove the group.',
   expert_off_note:'Expert mode is off: default values are used. Turn it on to change timeouts, ranges, filters and protocol parameters.',
   reset_defaults:'Reset to defaults', changed_n:'Fields changed', nothing_changed:'All values are defaults',
   g_net:'Network and speed', g_what:'What to scan', g_rank:'Checks and picking the best', g_cfg:'Config parameters', g_nest:'WARP-in-WARP',
@@ -98,7 +102,7 @@ const t = (k) => (I18N[lang] && I18N[lang][k]) || k;
 function applyI18n() {
   document.documentElement.lang = lang; $('lang').value = lang;
   document.querySelectorAll('[data-i18n]').forEach(e => e.textContent = t(e.dataset.i18n));
-  updatePresetHint(); refreshExpert();
+  updatePresetHint(); renderChips(); refreshExpert();
 }
 
 // ---- API -------------------------------------------------------------------
@@ -149,6 +153,38 @@ $('telegram').addEventListener('change', () => { if (!$('telegram').checked) $('
 $('expert').addEventListener('change', refreshExpert);
 $('protocol').addEventListener('change', refreshExpert);
 
+// ---- quick pick chips for countries and nodes -------------------------------
+const CHIPS = {
+  includeCountries: [['c_europe','NL DE FI SE PL FR GB AT CH CZ NO DK'], ['c_north','FI EE LV LT SE PL'], ['c_na','US CA'], ['c_asia','JP SG HK KR']],
+  excludeCountries: [['c_ru','RU'], ['c_nearby','RU BY KZ'], ['c_us','US'], ['c_cnhk','CN HK']],
+  includeNodes: [['n_europe','AMS FRA HEL WAW ARN CDG LHR VIE PRG MAD MXP BRU'], ['n_north','HEL ARN WAW TLL RIX VNO'], ['n_us','LAX SJC SEA']],
+  excludeNodes: [['n_ru','DME LED KJA SVX OVB']]
+};
+const codesOf = (id) => list(id).map(c => c.toUpperCase());
+function renderChips() {
+  Object.entries(CHIPS).forEach(([id, defs]) => {
+    const label = $(id).closest('label'); let box = label.querySelector('.chips');
+    if (!box) { box = document.createElement('div'); box.className = 'chips'; label.appendChild(box); }
+    box.textContent = '';
+    defs.forEach(([key, codes]) => {
+      const b = document.createElement('button'); b.type = 'button'; b.className = 'chip'; b.dataset.field = id; b.dataset.codes = codes;
+      b.textContent = t(key); b.title = codes.split(' ').join(', ');
+      b.addEventListener('click', (ev) => {
+        ev.preventDefault();
+        const want = codes.split(' '), have = codesOf(id), all = want.every(c => have.includes(c));
+        const next = all ? have.filter(c => !want.includes(c)) : [...have, ...want.filter(c => !have.includes(c))];
+        $(id).value = next.join(', '); lastTouched = id; refreshExpert();
+      });
+      box.appendChild(b);
+    });
+  });
+}
+function markChips() {
+  document.querySelectorAll('.chip').forEach(b => {
+    const have = codesOf(b.dataset.field); b.classList.toggle('on', b.dataset.codes.split(' ').every(c => have.includes(c)));
+  });
+}
+
 // ---- expert panel: defaults, dependent fields, change counters ------------
 const expertEls = [...document.querySelectorAll('#expert-box input[id], #expert-box select[id]')];
 const expertDefaults = {};
@@ -160,6 +196,7 @@ function refreshExpert() {
   const on = $('expert').checked;
   $('expert-box').hidden = !on; $('expert-off-note').hidden = on;
   if (!on) return;
+  markChips();
   const proto = $('protocol').value, through = $('throughEndpoint').value.trim(), inner = through ? $('innerProtocol').value : '';
   // Protocol specific sections only when they can matter.
   $('grp-awg').hidden = !(proto === 'awg' || inner === 'awg');

@@ -60,3 +60,6 @@ details.grp .grid{margin-bottom:12px}
 .field.dim{opacity:.45}
 .field.dim input,.field.dim select{pointer-events:none}
 @media (min-width:700px){.field.wide{grid-column:span 2}}
+.chips{display:flex;flex-wrap:wrap;gap:4px;margin-top:2px}
+.chip{padding:2px 8px;font-size:12px;border-radius:999px;background:var(--card);color:var(--muted)}
+.chip.on{background:var(--accent);border-color:var(--accent);color:var(--accent-fg)}
