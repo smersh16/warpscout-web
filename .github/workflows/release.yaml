@@ -1,8 +1,12 @@
 name: release
 
+# A release is made when CHANGELOG.md changes on main and its newest "## vX.Y.Z"
+# heading has no release yet (the tag is created together with the release).
 on:
   push:
-    tags: ["v*"]
+    branches: [main]
+    paths: [CHANGELOG.md]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -19,11 +23,19 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
-      - run: go test ./...
+      - name: Find the version to release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG=$(sed -n 's/^## \(v[0-9][0-9.]*\).*/\1/p' CHANGELOG.md | head -n1)
+          test -n "$TAG" || { echo "no version heading in CHANGELOG.md"; exit 1; }
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+          if gh release view "$TAG" >/dev/null 2>&1; then echo "SKIP=1" >> "$GITHUB_ENV"; echo "$TAG is already released"; fi
+      - if: env.SKIP != '1'
+        run: go test ./...
 
       - name: Build archives
-        env:
-          TAG: ${{ github.ref_name }}
+        if: env.SKIP != '1'
         run: |
           set -eu
           mkdir -p dist
@@ -38,33 +50,35 @@ jobs:
           (cd dist && sha256sum *.tar.gz > SHA256SUMS)
 
       - name: Release notes from CHANGELOG.md
-        env:
-          TAG: ${{ github.ref_name }}
+        if: env.SKIP != '1'
         run: |
           awk -v tag="## ${TAG}" '$0==tag{on=1;next} /^## /{on=0} on' CHANGELOG.md > notes.md
           test -s notes.md || echo "WarpScout Web ${TAG}" > notes.md
 
       - name: Publish the release
+        if: env.SKIP != '1'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ github.ref_name }}
-        run: gh release create "$TAG" dist/* --title "$TAG" --notes-file notes.md --verify-tag
+        run: gh release create "$TAG" dist/* --title "$TAG" --notes-file notes.md --target "$GITHUB_SHA"
 
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - if: env.SKIP != '1'
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Log in to ghcr.io
+        if: env.SKIP != '1'
         env:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
           ACTOR: ${{ github.actor }}
         run: echo "$TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
-      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+      - if: env.SKIP != '1'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: Dockerfile.web
           push: true
-          build-args: VERSION=${{ github.ref_name }}
+          build-args: VERSION=${{ env.TAG }}
           tags: |
-            ghcr.io/smersh16/warpscout-web:${{ github.ref_name }}
+            ghcr.io/smersh16/warpscout-web:${{ env.TAG }}
             ghcr.io/smersh16/warpscout-web:latest
           labels: |
             org.opencontainers.image.source=https://github.com/smersh16/warpscout-web
-            org.opencontainers.image.version=${{ github.ref_name }}
+            org.opencontainers.image.version=${{ env.TAG }}

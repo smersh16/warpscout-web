@@ -12,3 +12,4 @@ First release of WarpScout Web: the warpscout-android core as a web service for 
 - Engine updated to vernette/warpscout v0.19.0: `-conf-type xray` and `sing-box`, JSON output, reworked console table, amneziawg-go v3.
 - Security: token login, server-side sessions, per-IP lockout, CSRF header, loopback listening by default, optional TLS.
 - Deployment: Docker image on `ghcr.io/smersh16/warpscout-web`, `docker-compose.yml`, Portainer, Ubuntu systemd installer, prebuilt Linux binaries.
+- Releases are built by GitHub Actions: Linux archives with SHA256SUMS and a versioned Docker image.
