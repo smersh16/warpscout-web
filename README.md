@@ -1,5 +1,7 @@
 # WarpScout Web
 
+[![ci](https://github.com/smersh16/warpscout-web/actions/workflows/ci.yaml/badge.svg)](https://github.com/smersh16/warpscout-web/actions/workflows/ci.yaml) [![release](https://img.shields.io/github/v/release/smersh16/warpscout-web)](https://github.com/smersh16/warpscout-web/releases/latest) [![license](https://img.shields.io/github/license/smersh16/warpscout-web)](LICENSE)
+
 Веб-интерфейс для поиска рабочих эндпоинтов Cloudflare WARP: запускается на Ubuntu-сервере или в Docker, управляется из браузера.
 Сканирование идёт на сервере, аккаунт WARP и история хранятся там же. Отдельно можно проверить, работает ли через найденный
 эндпоинт Telegram.
@@ -12,7 +14,8 @@
 ## Возможности
 
 - Пресеты Standard, Durable и Full; протоколы WireGuard, AmneziaWG, MASQUE H3 и MASQUE H2; IPv4/IPv6.
-- Фильтры по странам и узлам (включая исключения), свои диапазоны, MTU, DNS, проверка скорости, перебор портов, WARP-in-WARP.
+- Фильтры по странам и узлам (включая исключения) с кнопками быстрого выбора регионов, свои диапазоны, MTU, DNS, проверка скорости, перебор портов, WARP-in-WARP.
+- Экспертные настройки разбиты на разделы с подсказками у каждого поля: зависимые параметры показываются только когда нужны, конфликтующие согласуются сами, есть счётчик изменённого и сброс к умолчаниям.
 - Поиск параметров AWG junk / I1 и MASQUE SNI; результаты сохраняются, их можно применить к сканированию одной кнопкой.
 - **Проверка Telegram:** через каждый туннель отправляется настоящий MTProto-запрос ко всем 5 дата-центрам Telegram.
   Адрес засчитывается, только когда ответили все пять; такие адреса идут первыми. Режим «Только с Telegram» оставляет лишь их.
@@ -26,15 +29,46 @@
 
 ### Docker
 
+Готовый образ публикуется в `ghcr.io/smersh16/warpscout-web` (теги `latest` и номер релиза):
+
 ```bash
 git clone https://github.com/smersh16/warpscout-web warpscout-web && cd warpscout-web
 echo "WARPSCOUT_TOKEN=$(openssl rand -hex 24)" > .env
-docker compose up -d --build
+docker compose pull && docker compose up -d      # готовый образ
+# или собрать из исходников: docker compose up -d --build
 ```
 
 Откройте `http://127.0.0.1:8787/` и введите токен из `.env`. Данные лежат в томе `warpscout-data`.
 По умолчанию порт опубликован только на `127.0.0.1`; для доступа с другого компьютера используйте SSH-туннель
 (`ssh -L 8787:127.0.0.1:8787 user@сервер`) или HTTPS-прокси.
+
+#### Portainer
+
+Stacks → Add stack → Web editor:
+
+```yaml
+services:
+  warpscout:
+    image: ghcr.io/smersh16/warpscout-web:latest
+    restart: unless-stopped
+    ports: ["8787:8787"]
+    environment:
+      WARPSCOUT_TOKEN: <длинный случайный токен>
+    volumes: [warpscout-data:/data]
+volumes:
+  warpscout-data:
+```
+
+Обновление: Update the stack с включённым **Re-pull image and redeploy**. Пакет в GitHub должен быть публичным
+(Packages → warpscout-web → Package settings → Change visibility).
+
+### Готовые бинарники
+
+В [релизах](https://github.com/smersh16/warpscout-web/releases) лежат архивы для Linux (amd64, arm64) с контрольными суммами:
+
+```bash
+tar xzf warpscout-web_*_linux_amd64.tar.gz && WARPSCOUT_DATA=./data ./warpscout-web -listen 127.0.0.1:8787
+```
 
 ### Ubuntu (systemd)
 
@@ -101,7 +135,7 @@ go run ./cmd/warpscout-web -listen 127.0.0.1:8787 -no-auth -demo
 - Добавлено: веб-сервер и интерфейс, серверные сессии и защита входа, история и хранилище аккаунта, развёртывание в Docker и на Ubuntu.
 - `core`: `ScanSpec` и `Resolve` (правила пресетов на сервере, один источник истины), опции и результат проверки Telegram.
 - `internal/warpscout`: перенос проверки Telegram из warpscout-tg в более новую базу (форк построен на старой версии, поэтому вручную),
-  порядок результатов с учётом Telegram, фильтр «Только с Telegram», точечные правки из master WARPSCOUT.
+  порядок результатов с учётом Telegram, фильтр «Только с Telegram», обновление до WARPSCOUT v0.19.0 слиянием по файлам (типы конфигов xray и sing-box, JSON-вывод, amneziawg-go v3).
 - Не перенесено: Android-приложение, флаги `-tg` и `-tg-only` консольной версии и колонки Telegram в её таблицах.
 
 Android-приложение, на котором основана эта оболочка, живёт в [openwarpkit/warpscout-android](https://github.com/openwarpkit/warpscout-android);

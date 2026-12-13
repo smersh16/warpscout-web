@@ -1,5 +1,7 @@
 # WarpScout Web
 
+[![ci](https://github.com/smersh16/warpscout-web/actions/workflows/ci.yaml/badge.svg)](https://github.com/smersh16/warpscout-web/actions/workflows/ci.yaml) [![release](https://img.shields.io/github/v/release/smersh16/warpscout-web)](https://github.com/smersh16/warpscout-web/releases/latest) [![license](https://img.shields.io/github/license/smersh16/warpscout-web)](LICENSE)
+
 A web UI for finding working Cloudflare WARP endpoints. It runs on an Ubuntu server or in Docker and is driven from a browser.
 Scanning happens on the server, where the WARP account and the scan history are stored. It can also check whether Telegram
 works through a given endpoint.
@@ -12,7 +14,8 @@ works through a given endpoint.
 ## Features
 
 - Standard, Durable and Full presets; WireGuard, AmneziaWG, MASQUE H3 and MASQUE H2; IPv4/IPv6.
-- Country and node filters (including exclusions), custom ranges, MTU, DNS, speed test, port sweep, WARP-in-WARP.
+- Country and node filters (including exclusions) with quick-pick region buttons, custom ranges, MTU, DNS, speed test, port sweep, WARP-in-WARP.
+- Expert settings are grouped into sections with a hint on every field: dependent options appear only when relevant, conflicting ones are reconciled automatically, with a changed-fields counter and a reset to defaults.
 - AWG junk / I1 and MASQUE SNI finders; results are saved and can be applied to a scan with one click.
 - **Telegram check:** a real MTProto request is sent to all 5 Telegram data centres through every tunnel. An endpoint counts only
   when all five answer, and those are ranked first. "Only with Telegram" keeps just them.
@@ -26,15 +29,46 @@ works through a given endpoint.
 
 ### Docker
 
+A ready image is published to `ghcr.io/smersh16/warpscout-web` (tags `latest` and the release number):
+
 ```bash
 git clone https://github.com/smersh16/warpscout-web warpscout-web && cd warpscout-web
 echo "WARPSCOUT_TOKEN=$(openssl rand -hex 24)" > .env
-docker compose up -d --build
+docker compose pull && docker compose up -d      # the ready image
+# or build from source: docker compose up -d --build
 ```
 
 Open `http://127.0.0.1:8787/` and enter the token from `.env`. Data lives in the `warpscout-data` volume.
 The port is published on `127.0.0.1` only; for access from another machine use an SSH tunnel
 (`ssh -L 8787:127.0.0.1:8787 user@server`) or an HTTPS reverse proxy.
+
+#### Portainer
+
+Stacks → Add stack → Web editor:
+
+```yaml
+services:
+  warpscout:
+    image: ghcr.io/smersh16/warpscout-web:latest
+    restart: unless-stopped
+    ports: ["8787:8787"]
+    environment:
+      WARPSCOUT_TOKEN: <a long random token>
+    volumes: [warpscout-data:/data]
+volumes:
+  warpscout-data:
+```
+
+To update: Update the stack with **Re-pull image and redeploy** on. The GitHub package must be public
+(Packages → warpscout-web → Package settings → Change visibility).
+
+### Prebuilt binaries
+
+[Releases](https://github.com/smersh16/warpscout-web/releases) carry Linux archives (amd64, arm64) with checksums:
+
+```bash
+tar xzf warpscout-web_*_linux_amd64.tar.gz && WARPSCOUT_DATA=./data ./warpscout-web -listen 127.0.0.1:8787
+```
 
 ### Ubuntu (systemd)
 
@@ -92,7 +126,7 @@ Also used: [amneziawg-go](https://github.com/amnezia-vpn/amneziawg-go), [usque](
 - Added: the web server and UI, server-side sessions and login protection, history and account storage, Docker and Ubuntu deployment.
 - `core`: `ScanSpec` and `Resolve` (preset rules on the server, one source of truth), Telegram options and result.
 - `internal/warpscout`: the Telegram check ported from warpscout-tg onto a newer base (that fork is built on an older version, so it was
-  ported by hand), Telegram-aware result ordering, the "only with Telegram" filter, selected fixes from WARPSCOUT master.
+  ported by hand), Telegram-aware result ordering, the "only with Telegram" filter, an update to WARPSCOUT v0.19.0 by per-file merge (xray and sing-box config types, JSON output, amneziawg-go v3).
 - Not carried over: the Android app, the CLI flags `-tg` and `-tg-only` and the Telegram columns in the CLI tables.
 
 The Android app this wrapper comes from lives in [openwarpkit/warpscout-android](https://github.com/openwarpkit/warpscout-android);
