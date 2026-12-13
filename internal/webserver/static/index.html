@@ -60,38 +60,86 @@
         <label class="check"><input type="checkbox" id="telegramOnly"> <span data-i18n="tg_only"></span></label>
         <label class="check"><input type="checkbox" id="expert"> <span data-i18n="expert"></span></label>
       </div>
+      <p id="expert-off-note" class="muted small" data-i18n="expert_off_note"></p>
       <div id="expert-box" hidden>
-        <div class="grid">
-          <label><span data-i18n="inner_protocol"></span>
-            <select id="innerProtocol"><option value="wg">WireGuard</option><option value="awg">AmneziaWG</option><option value="masque">MASQUE H3</option><option value="masque-h2">MASQUE H2</option></select>
-          </label>
-          <label><span data-i18n="through"></span><input id="throughEndpoint" placeholder="ip:port" autocomplete="off"></label>
-          <label>Port<input id="port" type="number" min="0" max="65535" value="0"></label>
-          <label><span data-i18n="timeout"></span><input id="timeoutSec" type="number" min="1" value="2"></label>
-          <label><span data-i18n="jobs"></span><input id="jobs" type="number" min="1" value="10"></label>
-          <label><span data-i18n="tunnel_pings"></span><input id="tunnelPingCount" type="number" min="0" value="0"></label>
-          <label>MTU<input id="mtu" type="number" min="0" value="0"></label>
-          <label>DNS<input id="dns" placeholder="1.1.1.1, 1.0.0.1" autocomplete="off"></label>
-          <label><span data-i18n="custom_target"></span><input id="customTarget" placeholder="CIDR / IP" autocomplete="off"></label>
-          <label><span data-i18n="ping_target"></span><input id="pingTarget" placeholder="1.1.1.1" autocomplete="off"></label>
-          <label><span data-i18n="include_countries"></span><input id="includeCountries" placeholder="NL, DE" autocomplete="off"></label>
-          <label><span data-i18n="include_nodes"></span><input id="includeNodes" placeholder="AMS, FRA" autocomplete="off"></label>
-          <label><span data-i18n="exclude_countries"></span><input id="excludeCountries" placeholder="RU" autocomplete="off"></label>
-          <label><span data-i18n="exclude_nodes"></span><input id="excludeNodes" placeholder="DME" autocomplete="off"></label>
-          <label><span data-i18n="best_by"></span>
-            <select id="bestBy"><option value="ping">ping</option><option value="speed">speed</option></select>
-          </label>
-          <label><span data-i18n="sweep_ports"></span>
-            <select id="sweepPorts"><option value="">—</option><option value="open">open</option><option value="all">all</option></select>
-          </label>
-          <label>AWG junk count<input id="awgJunkCount" type="number" min="0" value="0"></label>
-          <label>AWG junk min<input id="awgJunkMin" type="number" min="0" value="0"></label>
-          <label>AWG junk max<input id="awgJunkMax" type="number" min="0" value="0"></label>
-          <label class="check"><input type="checkbox" id="awgAutoI1" checked> AWG auto I1</label>
-          <label>AWG I1<input id="awgI1" autocomplete="off"></label>
-          <label>MASQUE SNI<input id="masqueSni" autocomplete="off"></label>
-          <label class="check"><input type="checkbox" id="speedTest"> <span data-i18n="speed_test"></span></label>
+        <div class="row expert-bar">
+          <span id="expert-summary" class="muted small"></span>
+          <div class="spacer"></div>
+          <button id="expert-reset" class="ghost" type="button" data-i18n="reset_defaults"></button>
         </div>
+
+        <details class="grp" open data-grp="net">
+          <summary><span data-i18n="g_net"></span><span class="badge" hidden></span></summary>
+          <div class="grid">
+            <label class="field"><span data-i18n="timeout"></span><input id="timeoutSec" type="number" min="1" value="2"><small class="hint" data-i18n="h_timeout"></small></label>
+            <label class="field"><span data-i18n="jobs"></span><input id="jobs" type="number" min="1" value="10"><small class="hint" data-i18n="h_jobs"></small></label>
+            <label class="field"><span data-i18n="port"></span><input id="port" type="number" min="0" max="65535" value="0"><small class="hint" data-i18n="h_port"></small></label>
+            <label class="field"><span data-i18n="sweep_ports"></span>
+              <select id="sweepPorts"><option value="" data-i18n="off"></option><option value="open" data-i18n="sweep_open"></option><option value="all" data-i18n="sweep_all"></option></select>
+              <small class="hint" data-i18n="h_sweep"></small></label>
+          </div>
+        </details>
+
+        <details class="grp" open data-grp="what">
+          <summary><span data-i18n="g_what"></span><span class="badge" hidden></span></summary>
+          <div class="grid">
+            <label class="field wide"><span data-i18n="custom_target"></span><input id="customTarget" placeholder="162.159.192.0/24, 188.114.97.1" autocomplete="off"><small class="hint" data-i18n="h_target"></small></label>
+            <label class="field"><span data-i18n="include_countries"></span><input id="includeCountries" placeholder="NL, DE" autocomplete="off"><small class="hint" data-i18n="h_codes"></small></label>
+            <label class="field"><span data-i18n="include_nodes"></span><input id="includeNodes" placeholder="AMS, FRA" autocomplete="off"><small class="hint" data-i18n="h_nodes"></small></label>
+            <label class="field"><span data-i18n="exclude_countries"></span><input id="excludeCountries" placeholder="RU" autocomplete="off"></label>
+            <label class="field"><span data-i18n="exclude_nodes"></span><input id="excludeNodes" placeholder="DME" autocomplete="off"></label>
+          </div>
+        </details>
+
+        <details class="grp" data-grp="rank">
+          <summary><span data-i18n="g_rank"></span><span class="badge" hidden></span></summary>
+          <div class="grid">
+            <label class="field"><span data-i18n="tunnel_pings"></span><input id="tunnelPingCount" type="number" min="0" value="0"><small class="hint" id="h-tunping"></small></label>
+            <label class="field"><span data-i18n="ping_target"></span><input id="pingTarget" placeholder="1.1.1.1" autocomplete="off"><small class="hint" data-i18n="h_ping_target"></small></label>
+            <label class="field"><span data-i18n="best_by"></span>
+              <select id="bestBy"><option value="ping" data-i18n="best_ping"></option><option value="speed" data-i18n="best_speed"></option></select>
+              <small class="hint" data-i18n="h_best_by"></small></label>
+            <label class="check field"><input type="checkbox" id="speedTest"> <span data-i18n="speed_test"></span></label>
+          </div>
+        </details>
+
+        <details class="grp" data-grp="cfg">
+          <summary><span data-i18n="g_cfg"></span><span class="badge" hidden></span></summary>
+          <div class="grid">
+            <label class="field"><span>MTU</span><input id="mtu" type="number" min="0" value="0"><small class="hint" data-i18n="h_mtu"></small></label>
+            <label class="field"><span>DNS</span><input id="dns" placeholder="1.1.1.1, 1.0.0.1" autocomplete="off"><small class="hint" data-i18n="h_dns"></small></label>
+          </div>
+        </details>
+
+        <details class="grp" data-grp="nest">
+          <summary><span data-i18n="g_nest"></span><span class="badge" hidden></span></summary>
+          <p class="muted small" data-i18n="h_nest"></p>
+          <div class="grid">
+            <label class="field"><span data-i18n="through"></span><input id="throughEndpoint" placeholder="ip:port" autocomplete="off"></label>
+            <label class="field" id="f-inner"><span data-i18n="inner_protocol"></span>
+              <select id="innerProtocol"><option value="wg">WireGuard</option><option value="awg">AmneziaWG</option><option value="masque">MASQUE H3</option><option value="masque-h2">MASQUE H2</option></select>
+              <small class="hint" data-i18n="h_inner"></small></label>
+          </div>
+        </details>
+
+        <details class="grp" data-grp="awg" id="grp-awg">
+          <summary><span>AmneziaWG</span><span class="badge" hidden></span></summary>
+          <p class="muted small" data-i18n="h_awg"></p>
+          <div class="grid">
+            <label class="field"><span data-i18n="junk_count"></span><input id="awgJunkCount" type="number" min="0" value="0"><small class="hint" data-i18n="h_zero_default"></small></label>
+            <label class="field"><span data-i18n="junk_min"></span><input id="awgJunkMin" type="number" min="0" value="0"></label>
+            <label class="field"><span data-i18n="junk_max"></span><input id="awgJunkMax" type="number" min="0" value="0"></label>
+            <label class="check field"><input type="checkbox" id="awgAutoI1" checked> <span data-i18n="auto_i1"></span></label>
+            <label class="field wide" id="f-i1"><span>I1</span><input id="awgI1" autocomplete="off" placeholder="&lt;b 0x…&gt;"><small class="hint" data-i18n="h_i1"></small></label>
+          </div>
+        </details>
+
+        <details class="grp" data-grp="masque" id="grp-masque">
+          <summary><span>MASQUE</span><span class="badge" hidden></span></summary>
+          <div class="grid">
+            <label class="field"><span>SNI</span><input id="masqueSni" autocomplete="off" placeholder="example.com"><small class="hint" data-i18n="h_sni"></small></label>
+          </div>
+        </details>
       </div>
       <div class="row"><button id="scan-start" class="primary" data-i18n="scan_start"></button></div>
     </div>

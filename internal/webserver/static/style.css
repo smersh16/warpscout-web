@@ -45,3 +45,18 @@ td button{padding:3px 8px;font-size:12px}
 .modal-card{width:100%;max-width:720px;margin:0;max-height:90vh;display:flex;flex-direction:column;gap:10px}
 @media (max-width:600px){main{padding:10px}.card{padding:12px}}
 th[hidden],td[hidden]{display:none}
+.expert-bar{margin:4px 0 10px}
+details.grp{border:1px solid var(--line);border-radius:10px;margin-bottom:10px;background:var(--bg)}
+details.grp>summary{cursor:pointer;padding:10px 12px;font-weight:600;display:flex;align-items:center;gap:8px;list-style:none}
+details.grp>summary::-webkit-details-marker{display:none}
+details.grp>summary::before{content:"▸";color:var(--muted);transition:transform .15s}
+details.grp[open]>summary::before{transform:rotate(90deg)}
+details.grp>.grid,details.grp>p{padding:0 12px}
+details.grp>p{margin:0 0 10px}
+details.grp .grid{margin-bottom:12px}
+.badge{background:var(--accent);color:var(--accent-fg);border-radius:999px;font-size:11px;padding:1px 8px;font-weight:600}
+.hint{font-size:12px;color:var(--muted);line-height:1.35}
+.field.wide{grid-column:1/-1}
+.field.dim{opacity:.45}
+.field.dim input,.field.dim select{pointer-events:none}
+@media (min-width:700px){.field.wide{grid-column:span 2}}

@@ -42,13 +42,63 @@ const I18N = {
     tg_check:'Check Telegram', tg_only:'Only with Telegram', tg_hint:'Telegram: a real MTProto request is sent to all 5 data centres through every tunnel. An endpoint counts only when all five answer; those are ranked first.', tg_ok:'Telegram works', tg_blocked:'blocked', exclude_countries:'Exclude countries', exclude_nodes:'Exclude nodes', flags:'Flags', copy_best:'Copy best', csv:'CSV', apply_to_scan:'Apply to scan', saved_at:'Latest result', applied:'Options applied, expert mode enabled', confirm_token:'Enter the access token to export the account:'
   }
 };
+Object.assign(I18N.ru, {
+  expert_off_note:'Экспертный режим выключен: используются значения по умолчанию. Включите, чтобы изменить таймауты, диапазоны, фильтры и параметры протоколов.',
+  reset_defaults:'Сбросить к умолчаниям', changed_n:'Изменено полей', nothing_changed:'Все значения по умолчанию',
+  g_net:'Сеть и скорость', g_what:'Что сканировать', g_rank:'Проверка и выбор лучшего', g_cfg:'Параметры конфига', g_nest:'WARP-in-WARP',
+  port:'Порт', off:'выключено', sweep_open:'открытые порты', sweep_all:'все порты', best_ping:'пингу', best_speed:'скорости',
+  junk_count:'Junk: количество', junk_min:'Junk: мин. размер', junk_max:'Junk: макс. размер', auto_i1:'Подбирать I1 автоматически',
+  h_timeout:'Сколько ждать ответа от адреса. На медленной сети увеличьте.',
+  h_jobs:'Сколько адресов проверять одновременно. Больше — быстрее, но слабый роутер или VPS может не справиться.',
+  h_port:'0 — перебирать стандартные порты WARP. Число — проверять только этот порт.',
+  h_sweep:'Показать каждый порт отдельным результатом. «Все порты» очень долго; не сочетается с полем «Порт».',
+  h_target:'Свои адреса вместо встроенных пулов: IP и подсети через запятую.',
+  h_codes:'Двухбуквенные коды через запятую. Пусто — без ограничения.',
+  h_nodes:'Коды дата-центров Cloudflare (AMS, FRA). Пусто — без ограничения.',
+  h_ping_target:'Куда мерить пинг внутри туннеля. Если указать при 0 пингов, включится 10.',
+  h_best_by:'«Скорости» запускает проверку скорости и сильно замедляет сканирование.',
+  h_mtu:'0 — не указывать. Уменьшайте (например, до 1280), если соединение рвётся на больших пакетах.',
+  h_dns:'DNS в готовом конфиге, через запятую. Пусто — серверы Cloudflare.',
+  h_nest:'Сканирование изнутри туннеля до выбранного адреса: найденные адреса будут выходить через его регион.',
+  h_inner:'Протокол для сканируемых адресов внутри внешнего туннеля.',
+  h_awg:'Параметры маскировки AmneziaWG. Нули — значения по умолчанию. Лучшие значения подбираются на вкладке «Инструменты».',
+  h_zero_default:'0 — по умолчанию.',
+  h_i1:'Свой init-пакет. Недоступно при автоподборе.',
+  h_sni:'Имя сервера, с которым MASQUE проходит в вашей сети. Подбирается на вкладке «Инструменты».',
+  tp_standard:'0 — без пингов в туннеле (быстро).', tp_durable:'Пресет Durable всегда делает 10 пингов, поле игнорируется.', tp_full:'Пресет Full делает 10 пингов; число больше 0 заменит это значение.'
+});
+Object.assign(I18N.en, {
+  expert_off_note:'Expert mode is off: default values are used. Turn it on to change timeouts, ranges, filters and protocol parameters.',
+  reset_defaults:'Reset to defaults', changed_n:'Fields changed', nothing_changed:'All values are defaults',
+  g_net:'Network and speed', g_what:'What to scan', g_rank:'Checks and picking the best', g_cfg:'Config parameters', g_nest:'WARP-in-WARP',
+  port:'Port', off:'off', sweep_open:'open ports', sweep_all:'all ports', best_ping:'ping', best_speed:'speed',
+  junk_count:'Junk: count', junk_min:'Junk: min size', junk_max:'Junk: max size', auto_i1:'Pick I1 automatically',
+  h_timeout:'How long to wait for an address to answer. Raise it on slow networks.',
+  h_jobs:'How many addresses to check at once. Higher is faster, but a weak router or VPS may not keep up.',
+  h_port:'0 — try the standard WARP ports. A number — probe only that port.',
+  h_sweep:'Report every port as its own result. "All ports" is very slow; cannot be combined with Port.',
+  h_target:'Your own addresses instead of the built-in pools: IPs and CIDRs, comma-separated.',
+  h_codes:'Two-letter codes, comma-separated. Empty — no restriction.',
+  h_nodes:'Cloudflare data centre codes (AMS, FRA). Empty — no restriction.',
+  h_ping_target:'Where to measure the in-tunnel ping. Setting it with 0 pings turns on 10.',
+  h_best_by:'"Speed" runs a speed test and makes the scan much slower.',
+  h_mtu:'0 — leave out. Lower it (e.g. to 1280) if the connection drops on large packets.',
+  h_dns:'DNS servers in the generated config, comma-separated. Empty — Cloudflare.',
+  h_nest:'Scan from inside a tunnel to the chosen endpoint: found addresses will exit through its region.',
+  h_inner:'Protocol for the scanned addresses inside the outer tunnel.',
+  h_awg:'AmneziaWG obfuscation parameters. Zeros mean defaults. The Tools tab finds good values.',
+  h_zero_default:'0 — default.',
+  h_i1:'A custom init packet. Unavailable while auto-pick is on.',
+  h_sni:'The server name MASQUE passes with on your network. The Tools tab finds one.',
+  tp_standard:'0 — no in-tunnel pings (fast).', tp_durable:'The Durable preset always sends 10 pings; this field is ignored.', tp_full:'The Full preset sends 10 pings; a value above 0 replaces that.'
+});
 let lang = (() => { try { return localStorage.getItem('lang') || (navigator.language || 'ru').slice(0,2); } catch { return 'ru'; } })();
 if (!I18N[lang]) lang = 'en';
 const t = (k) => (I18N[lang] && I18N[lang][k]) || k;
 function applyI18n() {
   document.documentElement.lang = lang; $('lang').value = lang;
   document.querySelectorAll('[data-i18n]').forEach(e => e.textContent = t(e.dataset.i18n));
-  updatePresetHint();
+  updatePresetHint(); refreshExpert();
 }
 
 // ---- API -------------------------------------------------------------------
@@ -93,10 +143,49 @@ $('lang').addEventListener('change', () => { lang = $('lang').value; try { local
 const list = (id) => $(id).value.split(',').map(s => s.trim()).filter(Boolean);
 const num = (id) => parseInt($(id).value, 10) || 0;
 function updatePresetHint() { $('preset-hint').textContent = t('hint_' + $('preset').value); }
-$('preset').addEventListener('change', updatePresetHint);
+$('preset').addEventListener('change', () => { updatePresetHint(); refreshExpert(); });
 $('telegramOnly').addEventListener('change', () => { if ($('telegramOnly').checked) $('telegram').checked = true; });
 $('telegram').addEventListener('change', () => { if (!$('telegram').checked) $('telegramOnly').checked = false; });
-$('expert').addEventListener('change', () => { $('expert-box').hidden = !$('expert').checked; });
+$('expert').addEventListener('change', refreshExpert);
+$('protocol').addEventListener('change', refreshExpert);
+
+// ---- expert panel: defaults, dependent fields, change counters ------------
+const expertEls = [...document.querySelectorAll('#expert-box input[id], #expert-box select[id]')];
+const expertDefaults = {};
+const elValue = (el) => el.type === 'checkbox' ? el.checked : el.value;
+expertEls.forEach(el => { expertDefaults[el.id] = elValue(el); });
+let lastTouched = '';
+function dim(id, on) { const f = $(id).closest('.field'); if (f) f.classList.toggle('dim', on); $(id).disabled = on; }
+function refreshExpert() {
+  const on = $('expert').checked;
+  $('expert-box').hidden = !on; $('expert-off-note').hidden = on;
+  if (!on) return;
+  const proto = $('protocol').value, through = $('throughEndpoint').value.trim(), inner = through ? $('innerProtocol').value : '';
+  // Protocol specific sections only when they can matter.
+  $('grp-awg').hidden = !(proto === 'awg' || inner === 'awg');
+  $('grp-masque').hidden = !(proto.startsWith('masque') || inner.startsWith('masque'));
+  dim('innerProtocol', !through);
+  dim('awgI1', $('awgAutoI1').checked);
+  // Port and port sweep exclude each other.
+  if ($('sweepPorts').value && num('port') > 0) { if (lastTouched === 'port') $('sweepPorts').value = ''; else $('port').value = 0; }
+  // Speed ranking needs the speed test.
+  const bySpeed = $('bestBy').value === 'speed'; if (bySpeed) $('speedTest').checked = true; dim('speedTest', bySpeed);
+  // The preset decides the in-tunnel ping count.
+  const preset = $('preset').value; $('h-tunping').textContent = t('tp_' + preset); dim('tunnelPingCount', preset === 'durable');
+  // Counters.
+  let total = 0;
+  document.querySelectorAll('#expert-box details.grp').forEach(g => {
+    let n = 0;
+    if (!g.hidden) g.querySelectorAll('input[id], select[id]').forEach(el => { if (elValue(el) !== expertDefaults[el.id] && !(el.disabled && el.id === 'speedTest')) n++; });
+    const b = g.querySelector('.badge'); b.hidden = !n; b.textContent = n; total += n;
+  });
+  $('expert-summary').textContent = total ? `${t('changed_n')}: ${total}` : t('nothing_changed');
+}
+expertEls.forEach(el => el.addEventListener(el.tagName === 'SELECT' || el.type === 'checkbox' ? 'change' : 'input', () => { lastTouched = el.id; refreshExpert(); }));
+$('expert-reset').addEventListener('click', () => {
+  expertEls.forEach(el => { if (el.type === 'checkbox') el.checked = expertDefaults[el.id]; else el.value = expertDefaults[el.id]; });
+  lastTouched = ''; refreshExpert();
+});
 
 // The form is sent as-is; the server resolves presets (core.ScanSpec.Resolve).
 function buildSpec() {
@@ -123,7 +212,7 @@ function fillForm(spec) {
   $('preset').value = spec.preset || (o.full ? 'full' : o.tunnelPingCount >= 10 ? 'durable' : 'standard'); updatePresetHint();
   $('protocol').value = spec.protocol || o.protocol || 'awg'; $('ipv6').checked = !!(spec.ipv6 ?? o.ipv6);
   $('telegram').checked = !!(spec.telegram ?? o.telegram); $('telegramOnly').checked = !!(spec.telegramOnly ?? o.telegramOnly);
-  $('expert').checked = spec.expert !== undefined ? !!spec.expert : true; $('expert-box').hidden = !$('expert').checked;
+  $('expert').checked = spec.expert !== undefined ? !!spec.expert : true;
   const set = (id, v) => { $(id).value = v == null ? '' : v; };
   set('innerProtocol', o.innerProtocol || 'wg'); set('throughEndpoint', o.throughEndpoint); set('port', o.port || 0); set('timeoutSec', o.timeoutSec || 2);
   set('jobs', o.jobs || 10); set('tunnelPingCount', o.tunnelPingCount || 0); set('mtu', o.mtu || 0); set('dns', (o.dns || []).join(', '));
@@ -133,6 +222,7 @@ function fillForm(spec) {
   set('bestBy', o.bestBy || 'ping'); set('sweepPorts', o.sweepPorts || '');
   set('awgJunkCount', o.awgJunkCount || 0); set('awgJunkMin', o.awgJunkMin || 0); set('awgJunkMax', o.awgJunkMax || 0);
   $('awgAutoI1').checked = o.awgAutoI1 !== false && !o.awgI1; set('awgI1', o.awgI1); set('masqueSni', o.masqueSni); $('speedTest').checked = !!o.speedTest;
+  refreshExpert();
 }
 
 // ---- running operations ----------------------------------------------------
@@ -303,15 +393,15 @@ async function loadTools() {
 }
 $('junk-apply').addEventListener('click', () => {
   const j = tools['find-junk']; if (!j) return; const p = j.payload;
-  $('protocol').value = 'awg'; $('expert').checked = true; $('expert-box').hidden = false;
+  $('protocol').value = 'awg'; $('expert').checked = true;
   $('awgJunkCount').value = p.junkCount || 0; $('awgJunkMin').value = p.junkMin || 0; $('awgJunkMax').value = p.junkMax || 0;
-  $('awgAutoI1').checked = !p.i1; $('awgI1').value = p.i1 || '';
+  $('awgAutoI1').checked = !p.i1; $('awgI1').value = p.i1 || ''; refreshExpert();
   notice(t('applied'), 'ok'); selectTab('scan');
 });
 $('sni-apply').addEventListener('click', () => {
   const n = tools['find-sni']; if (!n || !n.payload.sni) return;
-  $('protocol').value = n.payload.protocol || 'masque'; $('expert').checked = true; $('expert-box').hidden = false;
-  $('masqueSni').value = n.payload.sni; notice(t('applied'), 'ok'); selectTab('scan');
+  $('protocol').value = n.payload.protocol || 'masque'; $('expert').checked = true;
+  $('masqueSni').value = n.payload.sni; refreshExpert(); notice(t('applied'), 'ok'); selectTab('scan');
 });
 
 // ---- history ---------------------------------------------------------------
